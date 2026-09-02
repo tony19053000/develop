@@ -124,3 +124,66 @@ describe("LLM provider", () => {
     expect(converted).toMatchObject({ type: "object" });
   });
 });
+
+describe("Every agent's fallback satisfies its own schema", () => {
+  // This invariant has now been violated twice: once in the website agent (found in a live
+  // run) and once in the domain agent (found by tests). The fallback is the safety net for
+  // model failure, so if it can fail validation there is no net. Running every agent
+  // through the deterministic provider exercises exactly that path.
+  const serpApi = {
+    search: async () => [{ title: "Rival", link: "https://rival.example", snippet: "A rival product" }]
+  };
+  const nameCom = {
+    checkAvailability: async (input: { domainNames: string[] }) =>
+      input.domainNames.map((domainName) => ({
+        domainName,
+        sld: domainName.split(".")[0] ?? "example",
+        tld: domainName.split(".").pop() ?? "com",
+        purchasable: true,
+        premium: false,
+        purchaseType: "registration" as const,
+        purchasePrice: 12.99,
+        renewalPrice: 14.99,
+        reason: ""
+      })),
+    registerDomain: async () => ({ domainName: "example.com" }),
+    listDnsRecords: async () => [],
+    createDnsRecord: async () => ({
+      id: 1,
+      domainName: "example.com",
+      host: "",
+      fqdn: "example.com.",
+      type: "A",
+      answer: "203.0.113.1",
+      ttl: 300
+    })
+  };
+  const idea = "Launch an AI study-planning assistant for medical students.";
+
+  it("market & brand", async () => {
+    const { createMarketBrandAgent } = await import("./marketBrand.js");
+    await expect(
+      createMarketBrandAgent(serpApi as never).research({ projectId: "p1", idea })
+    ).resolves.toBeTruthy();
+  });
+
+  it("domain", async () => {
+    const { createDomainAgent } = await import("./domain.js");
+    await expect(createDomainAgent(nameCom as never).research({ projectId: "p1", idea })).resolves.toBeTruthy();
+  });
+
+  it("website", async () => {
+    const { createWebsiteProductAgent } = await import("./websiteProduct.js");
+    await expect(createWebsiteProductAgent().generate({ projectId: "p1", idea })).resolves.toBeTruthy();
+  });
+
+  it("backend", async () => {
+    const { createBackendAgent } = await import("./backend.js");
+    await expect(createBackendAgent().plan({ projectId: "p1", idea })).resolves.toBeTruthy();
+  });
+
+  it("document", async () => {
+    const { createDocumentAgent } = await import("./document.js");
+    await expect(createDocumentAgent().prepare({ projectId: "p1", idea })).resolves.toBeTruthy();
+  });
+});

@@ -90,10 +90,11 @@ const domain = createDomainAgent(
           baseUrl: config.NAMECOM_API_BASE_URL
         }
       : { baseUrl: config.NAMECOM_API_BASE_URL }
-  )
+  ),
+  llm
 );
 const websiteProduct = createWebsiteProductAgent(llm);
-const backend = createBackendAgent();
+const backend = createBackendAgent(llm);
 const document = createDocumentAgent(llm);
 const app = createApp({
   config,

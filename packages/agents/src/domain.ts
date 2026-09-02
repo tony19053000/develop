@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { DeterministicLlmProvider, type LlmProvider } from "./llm.js";
 import type { NameComClient } from "@launchforge/integrations";
 import { domainResearchSchema, type DomainCandidate, type DomainResearch, type MarketResearch } from "@launchforge/shared";
 
@@ -12,11 +14,57 @@ export interface DomainAgent {
   research(input: DomainAgentInput): Promise<DomainResearch>;
 }
 
-export function createDomainAgent(nameCom: NameComClient): DomainAgent {
+const domainIdeasSchema = z.object({
+  labels: z
+    .array(
+      z
+        .string()
+        .min(3)
+        .max(24)
+        .describe("A domain label without a dot or TLD, lowercase letters and digits only.")
+    )
+    .min(4)
+    .max(8)
+});
+
+const DOMAIN_SYSTEM_PROMPT = [
+  "You are the Domain agent inside LaunchForge. You propose domain name labels for a new",
+  "product, which are then checked for real availability.",
+  "Return the label only: no dot, no TLD, no hyphens, no spaces. Lowercase letters and",
+  "digits only.",
+  "Favour names that are short, easy to say aloud, and easy to spell after hearing once.",
+  "Include the brand name itself, then genuine alternatives - a related word, a compound,",
+  "a coined word. Do not just append 'app', 'hq', 'ai', or 'labs' to the brand name; those",
+  "variants are already generated without you."
+].join(" ");
+
+export function createDomainAgent(
+  nameCom: NameComClient,
+  llm: LlmProvider = new DeterministicLlmProvider()
+): DomainAgent {
   return {
     async research(input) {
       const brandName = input.marketResearch?.brand.name ?? deriveBrandSeed(input.idea);
-      const checkedDomains = buildDomainCandidates(brandName, input.idea);
+
+      // The model proposes names; availability and ranking stay deterministic, because
+      // those are facts from name.com and arithmetic over them.
+      const ideas = await llm.generate({
+        task: "domain.candidate-labels",
+        system: DOMAIN_SYSTEM_PROMPT,
+        prompt: [
+          `Brand name: ${brandName}`,
+          `Product: ${input.idea}`,
+          `Positioning: ${input.marketResearch?.brand.positioning ?? "Not established."}`,
+          "",
+          "Propose domain labels for this product."
+        ].join("\n"),
+        schema: domainIdeasSchema,
+        // The fallback must satisfy the schema it is validated against, or the safety net
+        // becomes the failure. These are the mechanical variants, which are always valid.
+        fallback: () => ({ labels: mechanicalLabels(brandName, input.idea) })
+      });
+
+      const checkedDomains = buildDomainCandidates(brandName, input.idea, ideas.value.labels);
       const availability = await nameCom.checkAvailability({ domainNames: checkedDomains });
       const candidates = availability.map((candidate) => scoreDomain(candidate, brandName));
       const sortedCandidates = [...candidates].sort((left, right) => right.score - left.score);
@@ -35,11 +83,34 @@ export function createDomainAgent(nameCom: NameComClient): DomainAgent {
   };
 }
 
-export function buildDomainCandidates(brandName: string, idea: string): string[] {
+/** Deterministic label variants, used as the fallback and as the floor of every search. */
+export function mechanicalLabels(brandName: string, idea: string): string[] {
+  const seed = normalizeDomainLabel(brandName) || normalizeDomainLabel(deriveBrandSeed(idea)) || "launch";
+
+  return [seed, `${seed}app`, `${seed}hq`, `${seed}ai`];
+}
+
+/**
+ * Builds the list of domains to check.
+ *
+ * Model-proposed labels come first so the best names are checked and ranked ahead of the
+ * mechanical variants, which stay as a floor: if the model proposes nothing usable, this
+ * still returns a full candidate set.
+ */
+export function buildDomainCandidates(brandName: string, idea: string, proposedLabels: string[] = []): string[] {
   const seed = normalizeDomainLabel(brandName) || normalizeDomainLabel(deriveBrandSeed(idea)) || "launch";
   const ideaSeed = normalizeDomainLabel(deriveBrandSeed(idea));
+  const modelLabels = proposedLabels.map(normalizeDomainLabel).filter((label) => label.length >= 3);
   const baseLabels = Array.from(
-    new Set([seed, `${seed}app`, `${seed}hq`, `${seed}ai`, `${seed}labs`, ideaSeed && ideaSeed !== seed ? ideaSeed : ""])
+    new Set([
+      seed,
+      ...modelLabels,
+      `${seed}app`,
+      `${seed}hq`,
+      `${seed}ai`,
+      `${seed}labs`,
+      ideaSeed && ideaSeed !== seed ? ideaSeed : ""
+    ])
   ).filter(Boolean);
   const tlds = ["com", "io", "ai", "app"];
 
