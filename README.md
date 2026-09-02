@@ -6,7 +6,13 @@ AgentLatch is the enforceable authorization layer between AI agents and sensitiv
 
 ## Current Status
 
-LaunchForge + AgentLatch is 100% complete across all 20 phases (Phases 0 through 19). The repository contains a production-ready full-stack TypeScript application with a polished React command-center shell, Express API, shared launch contracts, file-backed project storage, SSE event plumbing, LangGraph orchestration, live-verified SerpApi market research, live-verified name.com domain availability and protected registration, deterministic AgentLatch policy engine, signed human approval flows, verified Google Confidential Space secure execution boundary, generated product website artifacts with dashboard preview, verified protected Xano backend provisioning, local static deployment with health checks, live-verified SecureExecutor-gated Foxit PDF document generation, live-verified Foxit Fusion eSign draft/status workflow with human-only send/sign protection, a live-verified resumable full-launch orchestration route, a redacted Audit + Security Center, interactive active navigation tabs, and complete end-to-end integration testing.
+Phases 0 through 19 delivered the product. Phases 20 through 27 hardened it for production:
+the API was decomposed out of a single 1800-line file, persistence moved to transactional
+SQLite, authentication and project ownership were added, the approval page and email
+delivery were built, the agents were given real reasoning through Google Gemini, name.com
+DNS operations were implemented, and CI now gates every push.
+
+150 tests pass. Typecheck, lint, build, and `npm audit` are clean. The repository contains a production-ready full-stack TypeScript application with a polished React command-center shell, Express API, shared launch contracts, transactional SQLite persistence, SSE event plumbing, LangGraph orchestration, Gemini-powered agent reasoning, live-verified SerpApi market research, live-verified name.com domain availability and protected registration, deterministic AgentLatch policy engine, signed human approval flows, verified Google Confidential Space secure execution boundary, generated product website artifacts with dashboard preview, verified protected Xano backend provisioning, local static deployment with health checks, live-verified SecureExecutor-gated Foxit PDF document generation, live-verified Foxit Fusion eSign draft/status workflow with human-only send/sign protection, a live-verified resumable full-launch orchestration route, a redacted Audit + Security Center, interactive active navigation tabs, and complete end-to-end integration testing.
 
 ## Sponsor Integrations
 
@@ -19,13 +25,15 @@ LaunchForge + AgentLatch is 100% complete across all 20 phases (Phases 0 through
 
 ## Architecture Summary
 
-LaunchForge will be built as a full-stack application with:
+LaunchForge is a full-stack application with:
 
 - A command-center frontend for launch creation, live agent status, approvals, artifacts, audit, and final summary.
 - A backend API for projects, workflows, events, approvals, policies, secure execution requests, and sponsor integration adapters.
-- LangGraph-based application agents/workflows behind modular tool interfaces.
+- LangGraph-orchestrated agents whose reasoning runs through Google Gemini behind an
+  `LlmProvider` interface, with a deterministic fallback so the product works offline.
+- Session authentication with project ownership on every consequential route.
 - AgentLatch as deterministic policy and authorization infrastructure, not as an LLM agent.
-- A future hardware-backed TEE or confidential computing executor for privileged sponsor operations.
+- A Google Confidential Space TEE executor for privileged sponsor operations, which reports `evidenceVerified: true` only for a verified Google-signed attestation.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design.
 
@@ -68,6 +76,25 @@ For Phase 4 live domain availability, set:
 NAMECOM_USERNAME=your_namecom_username
 NAMECOM_API_TOKEN=your_namecom_api_token
 NAMECOM_API_BASE_URL=https://api.dev.name.com
+```
+
+For agent reasoning, set a Gemini key. Without one the agents fall back to deterministic
+generation and the product still runs end to end:
+
+```bash
+GEMINI_API_KEY=your_gemini_api_key
+AGENT_MODEL=gemini-2.5-flash
+```
+
+For approval emails, set SMTP details. Without them the approval link is logged to the
+server console instead, and the transport reports which of the two happened:
+
+```bash
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=your_smtp_user
+SMTP_PASSWORD=your_smtp_password
+APPROVAL_NOTIFICATION_EMAIL=founder@example.com
 ```
 
 For local approval tokens, set a private secret:

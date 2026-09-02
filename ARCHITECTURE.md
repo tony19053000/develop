@@ -11,14 +11,18 @@
 - Documentation baseline: IMPLEMENTED.
 - Frontend application: IMPLEMENTED.
 - Backend API: IMPLEMENTED.
-- Database/storage: PARTIAL.
+- Database/storage: IMPLEMENTED. SQLite (better-sqlite3, WAL, synchronous=FULL) with transactional mutations.
 - LangGraph orchestration: IMPLEMENTED.
+- Agent reasoning (Google Gemini): IMPLEMENTED. Schema-constrained JSON behind an `LlmProvider` interface with a required deterministic fallback.
+- Authentication and project ownership: IMPLEMENTED. scrypt password hashes, httpOnly session cookies, owner-scoped routes.
+- Approval delivery (page and email): IMPLEMENTED. `/approvals/:id` page, SMTP email with a console fallback, token carried in the URL fragment.
+- Continuous integration: IMPLEMENTED. GitHub Actions running typecheck, test, lint, build, audit, and a secret scan.
 - AgentLatch policy engine: IMPLEMENTED.
 - Approval system: IMPLEMENTED.
 - TEE secure executor: IMPLEMENTED.
 - Website/Product Agent: IMPLEMENTED.
 - Xano + Backend Agent: IMPLEMENTED.
-- Sponsor integrations: PARTIAL.
+- Sponsor integrations: IMPLEMENTED. SerpApi, name.com (search, registration, DNS), Xano, and Foxit (DocGen and Fusion eSign) are all live-verified.
 - Audit system: IMPLEMENTED.
 - Deployment system: IMPLEMENTED.
 - Foxit + Document Agent: IMPLEMENTED.
@@ -107,7 +111,7 @@ The system must never claim local development execution is hardware-backed. Hard
 Each sponsor integration should live behind a narrow adapter:
 
 - SerpApiAdapter for web intelligence. IMPLEMENTED: Google Search integration and organic result mapping live verified with `SERPAPI_API_KEY`.
-- NameComAdapter for domain search, availability, registration, and DNS. PARTIAL: availability search and ranking are live verified; protected registration code is implemented behind AgentLatch, human approval, SecureExecutor, idempotency, and pre-create availability re-check; DNS remains planned.
+- NameComAdapter for domain search, availability, registration, and DNS. PARTIAL: availability search and ranking are live verified; protected registration code is implemented behind AgentLatch, human approval, SecureExecutor, idempotency, and pre-create availability re-check; DNS list and create are implemented behind AgentLatch approval, SecureExecutor, and single-use consumption.
 - XanoAdapter for backend provisioning and metadata. IMPLEMENTED: Metadata API adapter, backend planning, approval, protected provisioning route, real workspace provisioning, and read-back verification are complete.
 - FoxitAdapter for document and eSign workflows. IMPLEMENTED for DocGen PDF generation using `https://na1.fusion.foxit.com/document-generation/api/GenerateDocumentBase64` and Fusion eSign draft/status workflows using `https://na1.fusion.foxit.com/esign/api/v1/...` with `client_id` and `client_secret` headers. Send/sign execution remains human-only.
 

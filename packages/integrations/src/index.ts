@@ -12,7 +12,11 @@ export {
   type NameComClient,
   type NameComConfig,
   type RegisteredDomain,
-  type RegisterDomainInput
+  type RegisterDomainInput,
+  createDnsRecordInputSchema,
+  dnsRecordTypeSchema,
+  type CreateDnsRecordInput,
+  type DnsRecord
 } from "./namecom.js";
 export {
   buildApiGroupScript,

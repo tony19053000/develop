@@ -19,6 +19,22 @@ const nameComResponseSchema = z.object({
   details: z.string().optional()
 });
 
+const nameComDnsRecordSchema = z.object({
+  id: z.number(),
+  domainName: z.string(),
+  host: z.string().optional(),
+  fqdn: z.string(),
+  type: z.string(),
+  answer: z.string(),
+  ttl: z.number(),
+  priority: z.number().optional()
+});
+
+const nameComDnsListResponseSchema = z.object({
+  records: z.array(nameComDnsRecordSchema).optional(),
+  message: z.string().optional()
+});
+
 const nameComCreateDomainResponseSchema = z.object({
   domain: z
     .object({
@@ -70,9 +86,36 @@ export interface RegisteredDomain {
   totalPaid?: number;
 }
 
+export const dnsRecordTypeSchema = z.enum(["A", "AAAA", "CNAME", "TXT", "MX", "NS"]);
+
+export const createDnsRecordInputSchema = z.object({
+  domainName: z.string().min(1),
+  /** Subdomain only; empty string means the apex record. */
+  host: z.string().max(255).default(""),
+  type: dnsRecordTypeSchema,
+  answer: z.string().min(1),
+  ttl: z.number().int().min(300).max(604800).default(300),
+  priority: z.number().int().min(0).max(65535).optional()
+});
+
+export type CreateDnsRecordInput = z.infer<typeof createDnsRecordInputSchema>;
+
+export interface DnsRecord {
+  id: number;
+  domainName: string;
+  host: string;
+  fqdn: string;
+  type: string;
+  answer: string;
+  ttl: number;
+  priority?: number;
+}
+
 export interface NameComClient {
   checkAvailability(input: CheckDomainAvailabilityInput): Promise<Omit<DomainCandidate, "score" | "recommendation">[]>;
   registerDomain(input: RegisterDomainInput): Promise<RegisteredDomain>;
+  listDnsRecords(domainName: string): Promise<DnsRecord[]>;
+  createDnsRecord(input: CreateDnsRecordInput): Promise<DnsRecord>;
 }
 
 export class NameComConfigurationError extends Error {
@@ -175,4 +218,69 @@ export class HttpNameComClient implements NameComClient {
       ...(body.totalPaid !== undefined ? { totalPaid: body.totalPaid } : {})
     };
   }
+
+  async listDnsRecords(domainName: string): Promise<DnsRecord[]> {
+    const body = nameComDnsListResponseSchema.parse(
+      await this.request(`/core/v1/domains/${encodeURIComponent(domainName)}/records`, { method: "GET" })
+    );
+
+    return (body.records ?? []).map(toDnsRecord);
+  }
+
+  async createDnsRecord(input: CreateDnsRecordInput): Promise<DnsRecord> {
+    const parsed = createDnsRecordInputSchema.parse(input);
+    const record = nameComDnsRecordSchema.parse(
+      await this.request(`/core/v1/domains/${encodeURIComponent(parsed.domainName)}/records`, {
+        method: "POST",
+        body: JSON.stringify({
+          host: parsed.host,
+          type: parsed.type,
+          answer: parsed.answer,
+          ttl: parsed.ttl,
+          ...(parsed.priority !== undefined ? { priority: parsed.priority } : {})
+        })
+      })
+    );
+
+    return toDnsRecord(record);
+  }
+
+  private async request(path: string, init: RequestInit): Promise<unknown> {
+    if (!this.username || !this.apiToken) {
+      throw new NameComConfigurationError();
+    }
+
+    const response = await fetch(new URL(path, this.baseUrl), {
+      ...init,
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${this.username}:${this.apiToken}`).toString("base64")}`,
+        "Content-Type": "application/json"
+      }
+    });
+    const body: unknown = await response.json();
+
+    if (!response.ok) {
+      const message =
+        typeof body === "object" && body !== null && "message" in body && typeof body.message === "string"
+          ? body.message
+          : "Unknown error";
+
+      throw new Error(`name.com DNS request failed with status ${response.status}: ${message}.`);
+    }
+
+    return body;
+  }
+}
+
+function toDnsRecord(record: z.infer<typeof nameComDnsRecordSchema>): DnsRecord {
+  return {
+    id: record.id,
+    domainName: record.domainName,
+    host: record.host ?? "",
+    fqdn: record.fqdn,
+    type: record.type,
+    answer: record.answer,
+    ttl: record.ttl,
+    ...(record.priority !== undefined ? { priority: record.priority } : {})
+  };
 }

@@ -21,15 +21,15 @@ export interface WebsiteProductAgent {
 }
 
 const siteCopySchema = z.object({
-  heroHeadline: z.string().min(8).max(80),
-  heroSubhead: z.string().min(20).max(200),
+  heroHeadline: z.string().min(8).max(120),
+  heroSubhead: z.string().min(20).max(300),
   ctaLabel: z.string().min(3).max(28),
   sections: z
     .array(
       z.object({
         kicker: z.string().min(3).max(24),
-        heading: z.string().min(8).max(80),
-        body: z.string().min(40).max(400)
+        heading: z.string().min(8).max(120),
+        body: z.string().min(40).max(600)
       })
     )
     .length(3)
@@ -43,7 +43,8 @@ const WEBSITE_SYSTEM_PROMPT = [
   "Write for the customer, never about the build process: never mention agents, phases,",
   "orchestration, or the platform that generated the page.",
   "Plain, concrete language. No buzzwords, no 'seamless', no 'revolutionary', no em dashes.",
-  "Each section must say something specific about this product, not generic startup filler."
+  "Each section must say something specific about this product, not generic startup filler.",
+  "Respect every length limit in the schema. Section bodies are two or three sentences."
 ].join(" ");
 
 export function createWebsiteProductAgent(llm: LlmProvider = new DeterministicLlmProvider()): WebsiteProductAgent {
@@ -165,28 +166,56 @@ export function deterministicSiteCopy(input: {
   positioning: string;
   targetUsers: string[];
 }): SiteCopy {
+  // Every field is clamped to the schema's limits. The fallback is the safety net for
+  // model failure, so it must never be the thing that fails validation.
   return {
-    heroHeadline: input.productName,
-    heroSubhead: input.idea,
+    heroHeadline: clamp(input.productName, 8, 120, `${input.productName} is launching`),
+    heroSubhead: clamp(input.idea, 20, 300, "A new product, launching soon."),
     ctaLabel: "Join the waitlist",
     sections: [
       {
         kicker: "Product",
         heading: "What it does",
-        body: input.idea
+        body: clamp(input.idea, 40, 600, "This product is being prepared for launch.")
       },
       {
         kicker: "Audience",
         heading: "Who it serves",
-        body: `Built for ${input.targetUsers.join(", ")}.`
+        body: clamp(
+          `Built for ${input.targetUsers.join(", ")}.`,
+          40,
+          600,
+          "Built for early adopters who need this before anyone else."
+        )
       },
       {
         kicker: "Approach",
         heading: "How it is different",
-        body: input.positioning
+        body: clamp(input.positioning, 40, 600, "Positioning for this product has not been established yet.")
       }
     ]
   };
+}
+
+/**
+ * Fits a string inside a schema's bounds: pads with a stated fallback when it is too short
+ * to be meaningful, and truncates on a word boundary when it is too long.
+ */
+function clamp(value: string, min: number, max: number, whenTooShort: string): string {
+  const trimmed = value.trim();
+
+  if (trimmed.length < min) {
+    return whenTooShort;
+  }
+
+  if (trimmed.length <= max) {
+    return trimmed;
+  }
+
+  const cut = trimmed.slice(0, max - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+
+  return `${(lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}.`;
 }
 
 function buildHtml(input: {

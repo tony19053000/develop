@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HttpNameComClient, NameComConfigurationError } from "./namecom.js";
+import { createDnsRecordInputSchema, HttpNameComClient, NameComConfigurationError } from "./namecom.js";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -111,5 +111,98 @@ describe("HttpNameComClient", () => {
         })
       })
     );
+  });
+});
+
+describe("name.com DNS operations", () => {
+  const client = new HttpNameComClient({
+    username: "test-user",
+    apiToken: "test-token",
+    baseUrl: "https://api.dev.name.com"
+  });
+
+  it("lists DNS records for a domain", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        records: [
+          {
+            id: 1,
+            domainName: "preporbit.dev",
+            host: "www",
+            fqdn: "www.preporbit.dev.",
+            type: "CNAME",
+            answer: "launchforge.example",
+            ttl: 300
+          }
+        ]
+      })
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const records = await client.listDnsRecords("preporbit.dev");
+
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ host: "www", type: "CNAME", answer: "launchforge.example" });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/core/v1/domains/preporbit.dev/records");
+  });
+
+  it("creates a DNS record and returns the stored record", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        id: 42,
+        domainName: "preporbit.dev",
+        host: "www",
+        fqdn: "www.preporbit.dev.",
+        type: "CNAME",
+        answer: "launchforge.example",
+        ttl: 300
+      })
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const record = await client.createDnsRecord({
+      domainName: "preporbit.dev",
+      host: "www",
+      type: "CNAME",
+      answer: "launchforge.example",
+      ttl: 300
+    });
+
+    expect(record.id).toBe(42);
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toMatchObject({ host: "www", type: "CNAME", ttl: 300 });
+  });
+
+  it("surfaces a name.com DNS error rather than returning a partial record", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 422, json: async () => ({ message: "Invalid record" }) }))
+    );
+
+    await expect(
+      client.createDnsRecord({ domainName: "preporbit.dev", host: "www", type: "A", answer: "203.0.113.10", ttl: 300 })
+    ).rejects.toThrow("Invalid record");
+  });
+
+  it("refuses DNS operations without credentials", async () => {
+    const unconfigured = new HttpNameComClient({});
+
+    await expect(unconfigured.listDnsRecords("preporbit.dev")).rejects.toBeInstanceOf(NameComConfigurationError);
+  });
+
+  it("rejects a TTL outside the allowed range before any request is made", () => {
+    expect(
+      createDnsRecordInputSchema.safeParse({
+        domainName: "preporbit.dev",
+        host: "www",
+        type: "CNAME",
+        answer: "launchforge.example",
+        ttl: 5
+      }).success
+    ).toBe(false);
   });
 });

@@ -125,6 +125,10 @@ AI Agent / Application
 Environment variables are loaded from `.env` in the root directory (never commit `.env`!):
 
 ```bash
+# Agent reasoning (Google Gemini). Omit to run the deterministic fallback providers.
+GEMINI_API_KEY=your_gemini_api_key
+AGENT_MODEL=gemini-2.5-flash
+
 # Market Intelligence
 SERPAPI_API_KEY=your_serpapi_key_here
 
@@ -166,6 +170,6 @@ FOXIT_ESIGN_BASE_URL=https://na1.fusion.foxit.com
 
 ## 8. Current Project Status (100% Complete)
 
-- **Overall Progress**: 100% (Phases 0 through 19 complete).
+- **Overall Progress**: Phases 0-19 (product) and 20-27 (production hardening) complete.
 - **Git State**: Clean working tree on `main` branch.
-- **Verification Status**: 104/104 unit, integration, and security tests passing across all packages; static typecheck clean; lint clean; zero audit vulnerabilities.
+- **Verification Status**: 150/150 unit, integration, and security tests passing across all packages; static typecheck clean; lint clean; zero audit vulnerabilities.

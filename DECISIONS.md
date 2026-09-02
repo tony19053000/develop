@@ -520,3 +520,33 @@ whether a key is configured, so the result carries its source. Founder documents
 factual field deterministic; only the narrative summary is model-written.
 
 Reversible: Yes. Removing `GEMINI_API_KEY` reverts to fully deterministic behaviour.
+
+## 2026-09-02 - A Fallback Must Never Fail Its Own Schema
+
+Decision: Deterministic fallback values are clamped to the bounds of the schema they must
+satisfy, and a regression test covers both the too-long and too-short cases.
+
+Context: Live testing produced a real failure. Model-written landing page copy is validated
+against a Zod schema and discarded on failure, with a deterministic fallback taking over.
+When the caps on `description` and `positioning` were raised so Gemini's natural output
+would fit, the deterministic fallback - which reuses those same strings - could then exceed
+the section-body cap and throw. A model hiccup turned into an HTTP 400 and a failed launch
+at the website step.
+
+Alternatives:
+
+- Keep the caps tight so the fallback always fits. Rejected: it discards good model output.
+- Skip validation on the fallback path. Rejected: it lets malformed content into artifacts
+  and hides exactly this class of bug.
+
+Chosen Approach: A `clamp` helper truncates on a word boundary when a value is too long and
+substitutes a stated placeholder when it is too short, so every fallback field is valid by
+construction.
+
+Reason: The fallback is the safety net for model failure. If the net can fail, there is no
+net. This is a property worth testing directly, not inferring.
+
+Consequences: Fallback copy may be truncated, which is the correct tradeoff against a
+failed launch. The invariant is now enforced by tests rather than by care.
+
+Reversible: Yes.

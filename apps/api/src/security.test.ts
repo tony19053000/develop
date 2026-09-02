@@ -151,7 +151,7 @@ beforeEach(async () => {
     agentLatch: createAgentLatchPolicyEngine(),
     approvals: new SqliteApprovalRepository(db),
     secureExecutor: createSecureExecutor(
-      { mode: "development", allowedSecretNames: ["NAMECOM_API_TOKEN", "XANO_API_KEY", "FOXIT_CLIENT_SECRET"] },
+      { mode: "development", allowedSecretNames: ["NAMECOM_USERNAME", "NAMECOM_API_TOKEN", "XANO_API_KEY", "FOXIT_CLIENT_SECRET"] },
       createAgentLatchPolicyEngine(),
       { resolve: async (name: string) => ({ name, value: `test-secret-value-for-${name}` }) }
     ),
@@ -503,6 +503,94 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     expect(sendAttemptResponse.body.decision.decision).toBe("HUMAN_ONLY");
     expect(sendAttemptResponse.body.decision.executable).toBe(false);
     expect(sendAttemptResponse.body.error).toContain("Foxit eSign send is human-only");
+  });
+
+  it("19. Requires approval and single-use consumption for DNS changes", async () => {
+    const projectResponse = await api
+      .post("/api/projects")
+      .send({ idea: "Launch an AI contract-review service for early startups." })
+      .expect(201);
+    const projectId = projectResponse.body.project.id;
+
+    const dnsPayload = {
+      domainName: "contractai.dev",
+      host: "www",
+      type: "CNAME",
+      answer: "launchforge.example",
+      ttl: 300
+    };
+
+    const decision = await api
+      .post("/api/agentlatch/evaluate")
+      .send({
+        projectId,
+        requestedBy: "domain",
+        actionType: "namecom.updateDns",
+        resource: "contractai.dev",
+        payload: dnsPayload,
+        reason: "Point the launch site at hosting."
+      })
+      .expect(200);
+
+    // DNS is an infrastructure change, so it must never be auto-allowed.
+    expect(decision.body.decision.decision).toBe("APPROVAL_REQUIRED");
+    expect(decision.body.decision.executable).toBe(false);
+
+    const approvalResponse = await api
+      .post("/api/approvals")
+      .send({
+        projectId,
+        requestedBy: "domain",
+        actionType: "namecom.updateDns",
+        resource: "contractai.dev",
+        payload: dnsPayload,
+        reason: "Point the launch site at hosting."
+      })
+      .expect(201);
+    const approvalId = approvalResponse.body.approval.id;
+
+    // Unapproved execution is refused.
+    await api
+      .post("/api/secure-executions/namecom/update-dns")
+      .send({ approvalId })
+      .expect(409);
+
+    await api
+      .post(`/api/approvals/${approvalId}/approve`)
+      .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
+      .expect(200);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          id: 42,
+          domainName: "contractai.dev",
+          host: "www",
+          fqdn: "www.contractai.dev.",
+          type: "CNAME",
+          answer: "launchforge.example",
+          ttl: 300
+        })
+      }))
+    );
+
+    const executed = await api
+      .post("/api/secure-executions/namecom/update-dns")
+      .send({ approvalId })
+      .expect(200);
+
+    expect(executed.body.receipt.result.dnsRecordCreated).toBe(true);
+    expect(executed.body.receipt.evidenceVerified).toBe(false);
+
+    // The approval is spent; a replay cannot write a second record.
+    const replay = await api
+      .post("/api/secure-executions/namecom/update-dns")
+      .send({ approvalId })
+      .expect(409);
+
+    expect(replay.body.error).toContain("already authorized an execution");
   });
 
   it("10. Enforces evidenceVerified: false for local development execution", async () => {

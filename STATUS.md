@@ -61,7 +61,7 @@ Project Complete — Submission Ready.
 ## Test Status
 
 - Typecheck: passed.
-- Tests: passed, 142 workspace tests (measured, not estimated).
+- Tests: passed, 150 workspace tests (measured, not estimated).
 - Lint: passed.
 - Build: passed.
 - npm audit: passed, 0 vulnerabilities.
@@ -137,9 +137,9 @@ execution, and action-type confusion.
 | 22 | Auth & Ownership | 100% complete |
 | 23 | Approval Delivery | 100% complete |
 | 24 | Agent Intelligence | 100% complete |
-| 25 | DNS Operations | pending |
-| 26 | CI/CD | pending |
-| 27 | Submission Polish | pending |
+| 25 | DNS Operations | 100% complete |
+| 26 | CI/CD | 100% complete |
+| 27 | Submission Polish | 100% complete |
 
 ### Phase 20 - API Decomposition
 
@@ -195,6 +195,42 @@ The Market & Brand agent now reasons over the real SerpApi evidence, the Website
 writes the landing page copy (and no longer leaks internal phase language into a
 customer-facing page), and the Document agent writes the investor executive summary while
 every factual field in founder documents stays deterministic.
+
+### Phase 25 - DNS Operations
+
+`namecom.updateDns` had a policy rule but no adapter behind it. The name.com client now
+lists and creates DNS records, and `POST /api/secure-executions/namecom/update-dns` runs
+that write through AgentLatch approval, SecureExecutor, and single-use consumption, so one
+approval writes exactly one record.
+
+### Phase 26 - CI/CD
+
+`.github/workflows/ci.yml` runs typecheck, test, lint, build, and `npm audit` on every push
+and pull request, plus a secret-scan job that fails if a credential-shaped value or a
+tracked `.env` is ever committed. The scan reads git-tracked files only, so an ignored local
+`.env` holding real keys is correct and a committed one is a build failure.
+
+### Phase 27 - Submission Polish
+
+Live end-to-end verification against the real sponsor APIs and a real Gemini key:
+
+- Gemini produced schema-valid branding grounded in SerpApi evidence, naming the actual
+  competitors the search returned (StandOut, Big Interview, Eklavvya) and differentiating
+  against them, with zero fallbacks.
+- A full launch ran from idea to the human eSign boundary: brand, domain recommendation,
+  website, Xano backend approval, approval granted, protected Xano provisioning, healthy
+  deployment, Foxit founder documents, and an eSign package held at `human_action_required`
+  with `humanOnly: true`. Final progress 100.
+- The approval notification emitted with the single-use token in the URL fragment.
+
+Two bugs were found by that live run and fixed:
+
+1. Schema caps on model-written copy were tighter than the model's natural output, so valid
+   responses were discarded and the deterministic fallback ran instead.
+2. More seriously, the deterministic fallback could itself exceed those caps and throw,
+   which turned a model hiccup into a failed launch. The fallback is the safety net, so it
+   must never be the thing that fails validation - its values are now clamped to the schema
+   bounds, and a regression test covers both the over-long and too-short cases.
 
 ## Review Status
 

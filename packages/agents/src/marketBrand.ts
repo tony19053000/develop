@@ -11,13 +11,19 @@ export interface MarketBrandAgent {
 const brandDirectionSchema = z.object({
   name: z.string().min(2).max(40).describe("A distinctive one-or-two-word product name."),
   tagline: z.string().min(8).max(90).describe("One sentence, plain language, no buzzwords."),
-  description: z.string().min(30).max(400).describe("What the product does and for whom."),
+  description: z
+    .string()
+    .min(30)
+    .max(600)
+    .describe("What the product does and for whom. Two sentences at most."),
   targetUsers: z.array(z.string().min(3).max(60)).min(2).max(4),
   positioning: z
     .string()
     .min(30)
-    .max(400)
-    .describe("How this differs from the named competitors, citing what the research showed.")
+    .max(600)
+    .describe(
+      "How this differs from the named competitors, citing what the research showed. Two to three sentences, at most 600 characters."
+    )
 });
 
 const BRAND_SYSTEM_PROMPT = [
@@ -25,7 +31,9 @@ const BRAND_SYSTEM_PROMPT = [
   "You are given real web search evidence about a market. Ground every claim in that evidence.",
   "Choose a product name that does not collide with the naming conflicts you are shown.",
   "Write plainly. No buzzwords, no 'revolutionary', no 'seamless', no em dashes.",
-  "Positioning must name a real differentiator against the competitors listed, not a generic claim."
+  "Positioning must name a real differentiator against the competitors listed, not a generic claim.",
+  "Respect every length limit in the schema: the tagline is one short sentence, and the",
+  "description and positioning are at most two or three sentences each."
 ].join(" ");
 
 export function createMarketBrandAgent(

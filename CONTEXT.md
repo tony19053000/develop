@@ -359,24 +359,24 @@ No Phase 16 blocker remains.
 
 ## Next Exact Task
 
-Phases 0-19 are complete. Post-phase hardening applied on 2026-09-02 fixed three defects:
-single-use approval consumption at the execution boundary, a fail-closed AgentLatch
-classifier, and serialized atomic file storage. See the "Post-Phase-19 Security Hardening"
-section of `STATUS.md`.
+Phases 0-27 are complete. The production hardening track (Phases 20-27) is described in
+`STATUS.md`; the decisions behind it are in `DECISIONS.md`.
 
-Remaining known gaps, in the order they should be addressed:
+Verified live on 2026-09-02 against real sponsor APIs and a real Gemini key: schema-valid
+Gemini branding grounded in SerpApi evidence with zero fallbacks, and a full launch from
+idea through brand, domain, website, approved Xano provisioning, healthy deployment, Foxit
+documents, and the human-only eSign boundary at progress 100.
 
-1. **No authentication.** There is no auth middleware and no project owner, so any caller
-   that can reach the API can approve a high-risk paid action. The master prompt requires
-   an authenticated owner for approvals.
-2. **No LLM.** Every agent is deterministic TypeScript; `modelConfig` admits only
-   `provider: "langgraph", model: "deterministic-local"`, and brand generation is string
-   concatenation in `packages/agents/src/marketBrand.ts`. Introduce an `LlmProvider`
-   interface and keep the deterministic implementation as the offline fallback.
-3. **No email approvals.** Phase 6 and master prompt section 10 require them; no mailer
-   exists. The generated `approvalUrl` also points at `/approvals/:id`, which `apps/web`
-   has no router to serve, so the link is currently dead.
-4. **No CI.** There is no `.github/` workflow. Running typecheck, test, lint, build, audit,
-   and a secret scan on push would have caught the stale test counts automatically.
-5. **`apps/api/src/app.ts` is ~1780 lines.** Split the route groups and move the
-   `orchestrate/full` body into a testable orchestration service.
+Known remaining work, in the order it should be addressed:
+
+1. **Deployment is local-only.** Generated sites are served by the API at
+   `/deployments/:id/`. There is no public hosting and the registered domain is not
+   connected to the deployed site. This is the last gap between the product and a real
+   launch.
+2. **The in-process story is single-instance.** SQLite with WAL is correct for one API
+   process. Running two would need Postgres or a shared lock.
+3. **No rate limiting** on the auth or launch routes.
+4. **Screenshots and a recorded demo** are not in the repository.
+
+Commands: `npm run dev`, `npm run test`, `npm run typecheck`, `npm run lint`,
+`npm run build`, `npm audit --audit-level=moderate`.

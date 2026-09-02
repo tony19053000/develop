@@ -22,11 +22,22 @@ export type AgentModelConfig = z.infer<typeof agentModelConfigSchema>;
  */
 export function loadAgentModelConfig(env: NodeJS.ProcessEnv = process.env): AgentModelConfig {
   const apiKey = env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || undefined;
-  const provider = env.AGENT_MODEL_PROVIDER?.trim() || (apiKey ? "gemini" : "deterministic");
+  const configured = env.AGENT_MODEL_PROVIDER?.trim();
+  // An unrecognized provider - including "langgraph" from before the reasoning provider
+  // and the graph runtime were separated - must not stop the server from booting. Fall
+  // back to inference from the key.
+  const provider =
+    configured && agentModelConfigSchema.shape.provider.safeParse(configured).success
+      ? configured
+      : apiKey
+        ? "gemini"
+        : "deterministic";
 
   return agentModelConfigSchema.parse({
     provider,
-    model: env.AGENT_MODEL?.trim() || (provider === "gemini" ? "gemini-2.5-flash" : "deterministic-local"),
+    model:
+      env.AGENT_MODEL?.trim() ||
+      (provider === "gemini" ? "gemini-2.5-flash" : "deterministic-local"),
     ...(apiKey ? { apiKey } : {})
   });
 }

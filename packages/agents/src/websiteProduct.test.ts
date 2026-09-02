@@ -73,3 +73,49 @@ describe("Website/Product Agent", () => {
     ]);
   });
 });
+
+describe("Deterministic site copy is always schema-valid", () => {
+  // The fallback is the safety net for model failure. If it can itself fail validation,
+  // the net has a hole and a launch dies at the website step. This was a real bug.
+  it("clamps an over-long idea and positioning to the schema bounds", async () => {
+    const agent = createWebsiteProductAgent();
+    const longIdea = `Launch ${"a very detailed description of the product ".repeat(30)}`;
+
+    const artifact = await agent.generate({
+      projectId: "project-1",
+      idea: longIdea,
+      marketResearch: {
+        brand: {
+          name: "LongForm",
+          tagline: "A tagline that is long enough to pass validation checks.",
+          description: "x".repeat(500),
+          targetUsers: ["Founders"],
+          positioning: "y".repeat(900)
+        }
+      } as never
+    });
+
+    expect(artifact.validation.passed).toBe(true);
+    expect(artifact.files.some((file) => file.path === "index.html")).toBe(true);
+  });
+
+  it("pads copy when the source values are too short to be meaningful", async () => {
+    const agent = createWebsiteProductAgent();
+
+    const artifact = await agent.generate({
+      projectId: "project-1",
+      idea: "Launch a tiny app for people who need it.",
+      marketResearch: {
+        brand: {
+          name: "Tiny",
+          tagline: "Small but useful.",
+          description: "Short.",
+          targetUsers: ["Users"],
+          positioning: "Short."
+        }
+      } as never
+    });
+
+    expect(artifact.validation.passed).toBe(true);
+  });
+});
