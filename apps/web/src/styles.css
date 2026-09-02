@@ -1406,3 +1406,11 @@ textarea:focus {
   font-size: 13px;
   color: #a9d8b4;
 }
+
+.task-rationale {
+  display: block;
+  margin-top: 3px;
+  color: #8a93a3;
+  font-size: 11px;
+  line-height: 1.45;
+}

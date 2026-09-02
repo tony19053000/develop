@@ -1358,6 +1358,7 @@ function AgentTaskRow({ task }: { task: AgentTask }) {
       <div>
         <strong>{meta.label}</strong>
         <span>{task.title}</span>
+        {task.rationale ? <small className="task-rationale">{task.rationale}</small> : null}
       </div>
       <small>{task.status.replaceAll("_", " ")}</small>
     </div>

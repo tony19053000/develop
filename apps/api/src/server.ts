@@ -32,12 +32,12 @@ import { EmailNotificationService } from "./notifications.js";
 const config = loadConfig();
 const db = openDatabase(path.join(config.DATA_DIR, "launchforge.db"));
 const agentModelConfig = loadAgentModelConfig();
-const orchestrator = createOrchestratorRuntime(agentModelConfig);
 // One reasoning provider is shared by every agent. Without a Gemini key it is the
 // deterministic provider, so the app still runs end to end offline.
 const llm = createLlmProvider({ apiKey: agentModelConfig.apiKey, model: agentModelConfig.model });
 
 console.info(`[agents] reasoning provider: ${llm.kind} (${llm.model})`);
+const orchestrator = createOrchestratorRuntime(agentModelConfig, llm);
 const agentLatch = createAgentLatchPolicyEngine();
 const secureExecutionEvidence =
   config.SECURE_EXECUTOR_MODE === "google_confidential_space" &&

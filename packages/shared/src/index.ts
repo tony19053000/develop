@@ -38,6 +38,8 @@ export const workflowStepSchema = z.object({
   id: z.string(),
   agent: agentRoleSchema,
   title: z.string(),
+  /** Why this step matters for this particular launch. Written by the Orchestrator. */
+  rationale: z.string().optional(),
   dependsOn: z.array(z.string()),
   status: agentTaskStatusSchema
 });
@@ -300,6 +302,8 @@ export const agentTaskSchema = z.object({
   id: z.string(),
   agent: agentRoleSchema,
   title: z.string(),
+  /** Why this step matters for this launch, as written by the Orchestrator. */
+  rationale: z.string().optional(),
   status: agentTaskStatusSchema,
   updatedAt: z.string().datetime()
 });
@@ -469,6 +473,7 @@ export function tasksFromWorkflowPlan(plan: LaunchWorkflowPlan, now: string): Ag
     id: step.id,
     agent: step.agent,
     title: step.title,
+    ...(step.rationale ? { rationale: step.rationale } : {}),
     status: step.status,
     updatedAt: now
   }));

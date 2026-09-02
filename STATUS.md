@@ -61,7 +61,7 @@ Project Complete — Submission Ready.
 ## Test Status
 
 - Typecheck: passed.
-- Tests: passed, 159 workspace tests (measured, not estimated).
+- Tests: passed, 163 workspace tests (measured, not estimated).
 - Lint: passed.
 - Build: passed.
 - npm audit: passed, 0 vulnerabilities.
@@ -248,9 +248,20 @@ that was a real gap rather than a design choice.
 - **Domain.** Candidate labels were mechanical string permutations (`seed + app/hq/ai/labs`).
   Gemini now proposes real alternatives, checked ahead of those variants, which still remain
   as a floor. Verified live: `camerashare` for the camera-rental marketplace.
-- **Orchestrator stays deterministic by design.** It decides which steps run, and AgentLatch's
-  premise is that control decisions are not model-driven. The launch pipeline is also fixed,
-  so a model-authored graph would add nondeterminism to workflow control for no gain.
+- **Orchestrator: LangGraph runtime, split responsibility.** The graph now has two nodes.
+  `plan_launch` builds the step skeleton in code - which steps exist, who owns them, what
+  they depend on. `explain_plan` then asks Gemini to write the summary, titles, and per-step
+  rationales for that skeleton. Only `summary`, `title`, and `rationale` are taken from the
+  model, and a title is applied only to a step id that already exists, so an invented,
+  dropped, or reordered step is discarded. Control flow cannot be changed by model output:
+  a plan that routes around an approval gate is structurally impossible, which is the
+  guarantee AgentLatch depends on.
+
+  Live narration exposed a further problem worth fixing: Gemini renamed the AgentLatch step
+  to "Review Legal and Regulatory Requirements", which misdescribes the authorization gate
+  as a compliance review. Each agent's real purpose is now supplied in the prompt, and the
+  AgentLatch step's title is pinned - only its rationale is model-written. Renaming a
+  security control is how it quietly becomes something else in the UI.
 
 The fallback-must-satisfy-its-own-schema invariant was violated a second time while adding
 the Domain agent's fallback. It is now enforced by a test that runs every agent through the
