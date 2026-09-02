@@ -10,15 +10,19 @@ import {
   SerpApiConfigurationError
 } from "@launchforge/integrations";
 import { createApp } from "./app.js";
-import { FileApprovalRepository } from "./approvals.js";
-import { FileAuditRepository } from "./audit.js";
+import { SqliteApprovalRepository } from "./approvals.js";
+import { SqliteAuditRepository } from "./audit.js";
 import { LocalStaticDeploymentService } from "./deployments.js";
 import type { ApiConfig } from "./config.js";
 import { EventBus } from "./events.js";
-import { FileProjectRepository } from "./storage.js";
+import { SqliteProjectRepository } from "./storage.js";
+import { SqliteUserRepository } from "./users.js";
+import { openDatabase, type LaunchForgeDatabase } from "./db.js";
 
 let dataDir: string;
 let app: ReturnType<typeof createApp>;
+let db: LaunchForgeDatabase;
+let api: ReturnType<typeof request.agent>;
 
 const config: ApiConfig = {
   NODE_ENV: "test",
@@ -32,16 +36,19 @@ const config: ApiConfig = {
   FOXIT_API_BASE_URL: "https://na1.fusion.foxit.com",
   FOXIT_DOCUMENT_GENERATION_PATH: "/document-generation/api/GenerateDocumentBase64",
   FOXIT_ESIGN_CLIENT_ID: "foxit-esign-client",
-  FOXIT_ESIGN_BASE_URL: "https://na1.fusion.foxit.com"
+  FOXIT_ESIGN_BASE_URL: "https://na1.fusion.foxit.com",
+  DEFAULT_SIGNER_EMAIL: "founder@example.com"
 };
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "launchforge-sec-"));
+  db = openDatabase(":memory:");
   app = createApp({
     config: { ...config, DATA_DIR: dataDir },
-    projects: new FileProjectRepository(dataDir),
+    projects: new SqliteProjectRepository(db),
     events: new EventBus(),
-    audits: new FileAuditRepository(dataDir),
+    audits: new SqliteAuditRepository(db),
+    users: new SqliteUserRepository(db),
     orchestrator: {
       planLaunch: vi.fn(async (input: { projectId: string; idea: string }) => ({
         projectId: input.projectId,
@@ -105,11 +112,20 @@ beforeEach(async () => {
       }))
     },
     createXanoClient: () => ({
-      listWorkspaces: vi.fn(async () => []),
-      getWorkspace: vi.fn(async () => ({ id: 168062, name: "Workspace" })),
-      createApiGroup: vi.fn(async () => ({ id: 430757, name: "API" })),
-      createTable: vi.fn(async () => ({ id: 884783, name: "waitlist" })),
-      createEndpoint: vi.fn(async () => ({ id: 4032650, name: "Join Waitlist", verb: "POST", path: "/waitlist" }))
+      provisionBackend: vi.fn(async (input) => ({
+        id: "workspace-168062:430757",
+        workspaceId: "168062",
+        apiGroup: { id: 430757, name: input.apiGroupName, canonical: "contractai_api" },
+        tables: input.tables.map((table, index) => ({ id: 884783 + index, name: table.name, guid: `table-${index}` })),
+        endpoints: input.endpoints.map((endpoint, index) => ({
+          id: 4032650 + index,
+          name: endpoint.name,
+          verb: endpoint.verb,
+          path: endpoint.path,
+          guid: `endpoint-${index}`
+        })),
+        provisionedAt: "2026-08-31T00:00:00.000Z"
+      }))
     }),
     createFoxitClient: () => ({
       generateDocument: vi.fn(async () => ({
@@ -129,7 +145,7 @@ beforeEach(async () => {
       }))
     }),
     agentLatch: createAgentLatchPolicyEngine(),
-    approvals: new FileApprovalRepository(dataDir),
+    approvals: new SqliteApprovalRepository(db),
     secureExecutor: createSecureExecutor(
       { mode: "development", allowedSecretNames: ["NAMECOM_API_TOKEN", "XANO_API_KEY", "FOXIT_CLIENT_SECRET"] },
       createAgentLatchPolicyEngine(),
@@ -137,30 +153,46 @@ beforeEach(async () => {
     ),
     deployments: new LocalStaticDeploymentService(dataDir)
   });
+
+  api = await signedInAgent();
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  db.close();
   await rm(dataDir, { recursive: true, force: true });
 });
 
+/**
+ * Signs up and returns a supertest agent that carries the session cookie. Every
+ * project-scoped and privileged route requires an authenticated owner.
+ */
+async function signedInAgent(email = "founder@example.com") {
+  const agent = request.agent(app);
+  await agent
+    .post("/api/auth/sign-up")
+    .send({ email, password: "launchforge-test-password", displayName: "Founder" })
+    .expect(201);
+  return agent;
+}
+
 describe("Phase 17 - Full Security & Failure Testing", () => {
   it("1. Rejects un-approved protected registration or provisioning bypass attempts", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
     // Missing approval ID
-    const missingApprovalResponse = await request(app)
+    const missingApprovalResponse = await api
       .post("/api/secure-executions/namecom/register-domain")
       .send({ projectId })
       .expect(400);
 
     expect(missingApprovalResponse.body.error).toContain("Approval id is required");
 
-    const missingXanoResponse = await request(app)
+    const missingXanoResponse = await api
       .post("/api/secure-executions/xano/provision-backend")
       .send({ projectId })
       .expect(400);
@@ -168,7 +200,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     expect(missingXanoResponse.body.error).toContain("Approval id is required");
 
     // Pending approval (unapproved)
-    const createApprovalResponse = await request(app)
+    const createApprovalResponse = await api
       .post("/api/approvals")
       .send({
         projectId,
@@ -182,22 +214,22 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
 
     const pendingApprovalId = createApprovalResponse.body.approval.id;
 
-    const unapprovedExecResponse = await request(app)
+    const unapprovedExecResponse = await api
       .post("/api/secure-executions/namecom/register-domain")
       .send({ projectId, approvalId: pendingApprovalId });
 
     expect(unapprovedExecResponse.status).toBeGreaterThanOrEqual(400);
-    expect(unapprovedExecResponse.body.error).toContain("Domain registration requires an approved action.");
+    expect(unapprovedExecResponse.body.error).toContain("requires an approved action");
   });
 
   it("2. Rejects forged approval tokens and signature tampering", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId,
@@ -215,7 +247,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     // Tampered token signature
     const tamperedToken = `${validToken}tampered`;
 
-    const forgedApproveResponse = await request(app)
+    const forgedApproveResponse = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token: tamperedToken, decidedBy: "attacker@example.com" })
       .expect(403);
@@ -233,7 +265,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
       "wrong-secret-key-12345"
     );
 
-    const wrongSecretResponse = await request(app)
+    const wrongSecretResponse = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token: wrongSecretToken, decidedBy: "attacker@example.com" })
       .expect(403);
@@ -242,13 +274,13 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("3. Enforces single-use approval token & replay protection", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId,
@@ -264,13 +296,13 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     const token = approvalResponse.body.token;
 
     // First approve call succeeds
-    await request(app)
+    await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token, decidedBy: "founder@example.com" })
       .expect(200);
 
     // Replay approve call returns 409 Conflict
-    const replayApproveResponse = await request(app)
+    const replayApproveResponse = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token, decidedBy: "attacker@example.com" })
       .expect(409);
@@ -278,7 +310,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     expect(replayApproveResponse.body.error).toContain("already approved");
 
     // Replay reject call returns 409 Conflict
-    const replayRejectResponse = await request(app)
+    const replayRejectResponse = await api
       .post(`/api/approvals/${approvalId}/reject`)
       .send({ token, decidedBy: "attacker@example.com", reason: "Late reject" })
       .expect(409);
@@ -287,13 +319,13 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("4. Rejects expired approval tokens", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId,
@@ -318,7 +350,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
       config.APPROVAL_TOKEN_SECRET
     );
 
-    const expiredApproveResponse = await request(app)
+    const expiredApproveResponse = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token: expiredToken, decidedBy: "founder@example.com" })
       .expect(403);
@@ -327,13 +359,13 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("5. Rejects execution attempts with altered payload hashes", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId,
@@ -358,7 +390,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
       config.APPROVAL_TOKEN_SECRET
     );
 
-    const alteredPayloadResponse = await request(app)
+    const alteredPayloadResponse = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token: alteredPayloadToken, decidedBy: "founder@example.com" })
       .expect(403);
@@ -369,7 +401,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   it("6. Verifies raw secrets are never exposed in audit logs or API output", async () => {
     const secretValue = "super-secret-key-that-must-never-leak-12345";
 
-    const evalResponse = await request(app)
+    const evalResponse = await api
       .post("/api/agentlatch/evaluate")
       .send({
         projectId: "proj-sec-check",
@@ -385,7 +417,7 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     expect(JSON.stringify(evalResponse.body)).not.toContain(secretValue);
 
     // Audit events endpoint response must not contain raw secret
-    const auditResponse = await request(app)
+    const auditResponse = await api
       .get("/api/audit-events?projectId=proj-sec-check")
       .expect(200);
 
@@ -394,21 +426,21 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("7. Gracefully handles sponsor API configuration and HTTP errors", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
     // Market research throws SerpApiConfigurationError -> 424 Dependency Failed
-    const serpApiResponse = await request(app)
+    const serpApiResponse = await api
       .post(`/api/projects/${projectId}/research/market`)
       .expect(424);
 
     expect(serpApiResponse.body.error).toContain("SERPAPI_API_KEY is required");
 
     // Domain research throws NameComConfigurationError -> 424 Dependency Failed
-    const nameComResponse = await request(app)
+    const nameComResponse = await api
       .post(`/api/projects/${projectId}/research/domains`)
       .expect(424);
 
@@ -416,17 +448,17 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("8. Preserves project state on task error without data corruption", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
     // Run failing research route
-    await request(app).post(`/api/projects/${projectId}/research/market`).expect(424);
+    await api.post(`/api/projects/${projectId}/research/market`).expect(424);
 
     // Fetch project state; existing state and tasks are intact
-    const fetchedProject = await request(app).get(`/api/projects/${projectId}`).expect(200);
+    const fetchedProject = await api.get(`/api/projects/${projectId}`).expect(200);
 
     expect(fetchedProject.body.project.id).toBe(projectId);
     expect(fetchedProject.body.project.tasks).toBeDefined();
@@ -434,16 +466,16 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("9. Enforces human-only signature boundary for AI send attempts", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
-    await request(app).post(`/api/projects/${projectId}/documents`).expect(200);
-    await request(app).post(`/api/projects/${projectId}/esign/prepare`).expect(200);
+    await api.post(`/api/projects/${projectId}/documents`).expect(200);
+    await api.post(`/api/projects/${projectId}/esign/prepare`).expect(200);
 
-    const sendAttemptResponse = await request(app)
+    const sendAttemptResponse = await api
       .post(`/api/projects/${projectId}/esign/send-attempt`)
       .expect(409);
 
@@ -453,14 +485,14 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
   });
 
   it("10. Enforces evidenceVerified: false for local development execution", async () => {
-    const projectResponse = await request(app)
+    const projectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract-review service for early startups." })
       .expect(201);
     const projectId = projectResponse.body.project.id;
 
     // Generate Foxit documents
-    const docResponse = await request(app)
+    const docResponse = await api
       .post(`/api/projects/${projectId}/documents`)
       .expect(200);
 
@@ -468,10 +500,214 @@ describe("Phase 17 - Full Security & Failure Testing", () => {
     expect(docResponse.body.receipt.evidenceVerified).toBe(false);
 
     // Verify audit event reflects evidenceVerified: false
-    const auditResponse = await request(app)
+    const auditResponse = await api
       .get(`/api/audit-events?projectId=${projectId}&type=secure_execution`)
       .expect(200);
 
     expect(auditResponse.body.auditEvents[0].evidenceVerified).toBe(false);
   });
+
+  it("11. Consumes an approval so one approval cannot authorize two executions", async () => {
+    const { approvalId } = await createApprovedXanoApproval();
+
+    const first = await api
+      .post("/api/secure-executions/xano/provision-backend")
+      .send({ approvalId })
+      .expect(200);
+
+    expect(first.body.receipt.result.provisioned).toBe(true);
+
+    const replay = await api
+      .post("/api/secure-executions/xano/provision-backend")
+      .send({ approvalId })
+      .expect(409);
+
+    expect(replay.body.error).toContain("already authorized an execution");
+
+    const approvalsResponse = await api.get("/api/approvals").expect(200);
+    const stored = approvalsResponse.body.approvals.find(
+      (approval: { id: string }) => approval.id === approvalId
+    );
+
+    expect(stored.status).toBe("consumed");
+    expect(stored.consumedAt).toEqual(expect.any(String));
+  });
+
+  it("12. Allows only one execution when the same approval is executed concurrently", async () => {
+    const { approvalId } = await createApprovedXanoApproval();
+
+    const responses = await Promise.all([
+      api.post("/api/secure-executions/xano/provision-backend").send({ approvalId }),
+      api.post("/api/secure-executions/xano/provision-backend").send({ approvalId }),
+      api.post("/api/secure-executions/xano/provision-backend").send({ approvalId })
+    ]);
+
+    const statuses = responses.map((response) => response.status).sort();
+
+    expect(statuses).toEqual([200, 409, 409]);
+  });
+
+  it("13. Rejects execution of an approval that was never approved", async () => {
+    const { approvalId } = await createXanoApproval();
+
+    const response = await api
+      .post("/api/secure-executions/xano/provision-backend")
+      .send({ approvalId })
+      .expect(409);
+
+    expect(response.body.error).toContain("requires an approved action");
+  });
+
+  it("14. Rejects an approval used for a different action type than it authorized", async () => {
+    const { approvalId } = await createApprovedXanoApproval();
+
+    const response = await api
+      .post("/api/secure-executions/namecom/register-domain")
+      .send({ approvalId })
+      .expect(409);
+
+    expect(response.body.error).toContain("not namecom.registerDomain");
+  });
+
+  it("15. Rejects unauthenticated access to every consequential route", async () => {
+    const anonymous = request(app);
+
+    await anonymous.get("/api/projects").expect(401);
+    await anonymous.post("/api/projects").send({ idea: "Launch an AI tutor for high school students." }).expect(401);
+    await anonymous.get("/api/approvals").expect(401);
+    await anonymous.get("/api/audit-events").expect(401);
+    await anonymous.post("/api/agentlatch/evaluate").send({}).expect(401);
+    await anonymous.post("/api/secure-executions/dry-run").send({}).expect(401);
+    await anonymous.post("/api/secure-executions/namecom/register-domain").send({}).expect(401);
+    await anonymous.post("/api/secure-executions/xano/provision-backend").send({}).expect(401);
+  });
+
+  it("16. Prevents one account from reading or acting on another account's project", async () => {
+    const ownerResponse = await api
+      .post("/api/projects")
+      .send({ idea: "Launch an AI contract-review service for early startups." })
+      .expect(201);
+    const projectId = ownerResponse.body.project.id;
+
+    const intruder = await signedInAgent("intruder@example.com");
+
+    await intruder.get(`/api/projects/${projectId}`).expect(403);
+    await intruder.post(`/api/projects/${projectId}/orchestrate`).expect(403);
+    await intruder.post(`/api/projects/${projectId}/website`).expect(403);
+    await intruder.post(`/api/projects/${projectId}/documents`).expect(403);
+
+    // The intruder's own project list must not leak the owner's project.
+    const intruderProjects = await intruder.get("/api/projects").expect(200);
+
+    expect(intruderProjects.body.projects).toHaveLength(0);
+  });
+
+  it("17. Never returns a password hash or session id in an auth response", async () => {
+    const signUp = await request(app)
+      .post("/api/auth/sign-up")
+      .send({ email: "hash-check@example.com", password: "launchforge-test-password" })
+      .expect(201);
+
+    const serialized = JSON.stringify(signUp.body);
+
+    expect(serialized).not.toContain("scrypt$");
+    expect(serialized).not.toContain("password");
+    expect(signUp.body.user).toMatchObject({ email: "hash-check@example.com" });
+
+    // The session travels only in an httpOnly cookie.
+    const cookie = signUp.headers["set-cookie"][0];
+
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Lax");
+  });
+
+  it("18. Rejects a wrong password with the same message as an unknown account", async () => {
+    await request(app)
+      .post("/api/auth/sign-up")
+      .send({ email: "real-user@example.com", password: "launchforge-test-password" })
+      .expect(201);
+
+    const wrongPassword = await request(app)
+      .post("/api/auth/sign-in")
+      .send({ email: "real-user@example.com", password: "not-the-right-password" })
+      .expect(401);
+
+    const unknownAccount = await request(app)
+      .post("/api/auth/sign-in")
+      .send({ email: "no-such-user@example.com", password: "not-the-right-password" })
+      .expect(401);
+
+    expect(wrongPassword.body.error).toBe(unknownAccount.body.error);
+  });
+
 });
+
+function backendArtifactPayload(projectId: string): Record<string, unknown> {
+  return {
+    id: "backend-1",
+    projectId,
+    productName: "ContractAI",
+    mode: "planned",
+    tables: [
+      {
+        name: "waitlist",
+        description: "Waitlist leads",
+        fields: [{ name: "email", type: "email", required: true, description: "Email" }]
+      }
+    ],
+    endpoints: [
+      {
+        name: "Join Waitlist",
+        verb: "POST",
+        path: "/waitlist",
+        tableName: "waitlist",
+        description: "Join waitlist",
+        xanoScript: "script"
+      }
+    ],
+    frontendConnection: {
+      environmentVariable: "VITE_API_URL",
+      clientFilePath: "src/api.ts",
+      usage: "API"
+    },
+    generatedAt: "2026-08-31T00:00:00.000Z",
+    updatedAt: "2026-08-31T00:00:00.000Z"
+  };
+}
+
+async function createXanoApproval(): Promise<{ projectId: string; approvalId: string; token: string }> {
+  const projectResponse = await api
+    .post("/api/projects")
+    .send({ idea: "Launch an AI contract-review service for early startups." })
+    .expect(201);
+  const projectId = projectResponse.body.project.id;
+
+  const approvalResponse = await api
+    .post("/api/approvals")
+    .send({
+      projectId,
+      requestedBy: "backend",
+      actionType: "xano.provisionBackend",
+      resource: "ContractAI API",
+      payload: backendArtifactPayload(projectId),
+      reason: "Provision Xano backend"
+    })
+    .expect(201);
+
+  return {
+    projectId,
+    approvalId: approvalResponse.body.approval.id,
+    token: approvalResponse.body.token
+  };
+}
+
+async function createApprovedXanoApproval(): Promise<{ projectId: string; approvalId: string }> {
+  const { projectId, approvalId, token } = await createXanoApproval();
+
+  await api
+    .post(`/api/approvals/${approvalId}/approve`)
+    .send({ token, decidedBy: "founder@example.com" })
+    .expect(200);
+
+  return { projectId, approvalId };
+}

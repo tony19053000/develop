@@ -6,15 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentLatchPolicyEngine } from "@launchforge/agentlatch";
 import { createSecureExecutor } from "@launchforge/secure-executor";
 import { createApp } from "./app.js";
-import { FileApprovalRepository } from "./approvals.js";
-import { FileAuditRepository } from "./audit.js";
+import { SqliteApprovalRepository } from "./approvals.js";
+import { SqliteAuditRepository } from "./audit.js";
 import { LocalStaticDeploymentService } from "./deployments.js";
 import type { ApiConfig } from "./config.js";
 import { EventBus } from "./events.js";
-import { FileProjectRepository } from "./storage.js";
+import { SqliteProjectRepository } from "./storage.js";
+import { SqliteUserRepository } from "./users.js";
+import { openDatabase, type LaunchForgeDatabase } from "./db.js";
 
 let dataDir: string;
 let app: ReturnType<typeof createApp>;
+let db: LaunchForgeDatabase;
+let api: ReturnType<typeof request.agent>;
 
 const config: ApiConfig = {
   NODE_ENV: "test",
@@ -28,16 +32,19 @@ const config: ApiConfig = {
   FOXIT_API_BASE_URL: "https://na1.fusion.foxit.com",
   FOXIT_DOCUMENT_GENERATION_PATH: "/document-generation/api/GenerateDocumentBase64",
   FOXIT_ESIGN_CLIENT_ID: "e2e-foxit-esign-client",
-  FOXIT_ESIGN_BASE_URL: "https://na1.fusion.foxit.com"
+  FOXIT_ESIGN_BASE_URL: "https://na1.fusion.foxit.com",
+  DEFAULT_SIGNER_EMAIL: "founder@example.com"
 };
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "launchforge-e2e-"));
+  db = openDatabase(":memory:");
   app = createApp({
     config: { ...config, DATA_DIR: dataDir },
-    projects: new FileProjectRepository(dataDir),
+    projects: new SqliteProjectRepository(db),
     events: new EventBus(),
-    audits: new FileAuditRepository(dataDir),
+    audits: new SqliteAuditRepository(db),
+    users: new SqliteUserRepository(db),
     orchestrator: {
       planLaunch: vi.fn(async (input) => ({
         projectId: input.projectId,
@@ -245,7 +252,7 @@ beforeEach(async () => {
       }))
     }),
     agentLatch: createAgentLatchPolicyEngine(),
-    approvals: new FileApprovalRepository(dataDir),
+    approvals: new SqliteApprovalRepository(db),
     secureExecutor: createSecureExecutor(
       { mode: "development", allowedSecretNames: ["NAMECOM_API_TOKEN", "XANO_API_KEY", "FOXIT_CLIENT_SECRET"] },
       createAgentLatchPolicyEngine(),
@@ -253,17 +260,33 @@ beforeEach(async () => {
     ),
     deployments: new LocalStaticDeploymentService(dataDir)
   });
+
+  api = await signedInAgent();
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  db.close();
   await rm(dataDir, { recursive: true, force: true });
 });
+
+/**
+ * Signs up and returns a supertest agent that carries the session cookie. Every
+ * project-scoped and privileged route requires an authenticated owner.
+ */
+async function signedInAgent(email = "founder@example.com") {
+  const agent = request.agent(app);
+  await agent
+    .post("/api/auth/sign-up")
+    .send({ email, password: "launchforge-test-password", displayName: "Founder" })
+    .expect(201);
+  return agent;
+}
 
 describe("Phase 18 - End-to-End Final Integration Scenario", () => {
   it("executes the full launch workflow from idea submission to human eSign boundary", async () => {
     // Step 1: Create a new launch project
-    const projectRes = await request(app)
+    const projectRes = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI-powered automated code review platform for engineering teams." })
       .expect(201);
@@ -273,7 +296,7 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     expect(projectRes.body.project.status).toBe("active");
 
     // Step 2: Trigger full orchestration (initial run pauses for Xano backend approval)
-    const initialOrchestrateRes = await request(app)
+    const initialOrchestrateRes = await api
       .post(`/api/projects/${projectId}/orchestrate/full`)
       .expect(202);
 
@@ -284,19 +307,21 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     const approvalId = initialOrchestrateRes.body.approvals[0].id;
 
     // Step 3: Verify pending approval exists in API
-    const approvalsRes = await request(app)
+    const approvalsRes = await api
       .get(`/api/approvals?projectId=${projectId}`)
       .expect(200);
 
     expect(approvalsRes.body.approvals).toHaveLength(1);
     expect(approvalsRes.body.approvals[0].status).toBe("pending");
     const approval = approvalsRes.body.approvals[0];
-    const approvalUrl = new URL(approval.approvalUrl);
-    const approvalToken = approvalUrl.searchParams.get("token");
+    // The approval URL addresses the approval page only. The single-use token is returned
+    // to the authenticated caller so it never lands in a URL, log, or referrer header.
+    expect(approval.approvalUrl).not.toContain("token=");
+    const approvalToken = initialOrchestrateRes.body.tokens[approvalId];
     expect(approvalToken).toBeTruthy();
 
     // Step 4: Approve the Xano backend provisioning approval
-    const approveRes = await request(app)
+    const approveRes = await api
       .post(`/api/approvals/${approvalId}/approve`)
       .send({ token: approvalToken, decidedBy: "founder@codereview.ai" })
       .expect(200);
@@ -304,7 +329,7 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     expect(approveRes.body.approval.status).toBe("approved");
 
     // Step 5: Resume full orchestration after approval
-    const resumeOrchestrateRes = await request(app)
+    const resumeOrchestrateRes = await api
       .post(`/api/projects/${projectId}/orchestrate/full`)
       .expect(200);
 
@@ -312,7 +337,7 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     expect(resumeOrchestrateRes.body.project.progress).toBe(100);
 
     // Step 6: Verify full project state after completion
-    const finalProjectRes = await request(app)
+    const finalProjectRes = await api
       .get(`/api/projects/${projectId}`)
       .expect(200);
 
@@ -335,7 +360,7 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     expect(project.foxitESignPackage.status).toBe("human_action_required");
 
     // Step 7: Verify AI signature attempt is strictly blocked (HUMAN_ONLY)
-    const sendAttemptRes = await request(app)
+    const sendAttemptRes = await api
       .post(`/api/projects/${projectId}/esign/send-attempt`)
       .expect(409);
 
@@ -343,7 +368,7 @@ describe("Phase 18 - End-to-End Final Integration Scenario", () => {
     expect(sendAttemptRes.body.decision.executable).toBe(false);
 
     // Step 8: Verify audit trail completeness and secret redaction
-    const auditRes = await request(app)
+    const auditRes = await api
       .get(`/api/audit-events?projectId=${projectId}`)
       .expect(200);
 

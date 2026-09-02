@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AuthGate } from "./AuthGate";
 import type { ApprovalRequest } from "@launchforge/agentlatch";
 import type { SecureExecutionReceipt } from "@launchforge/secure-executor";
 import type {
@@ -39,6 +40,9 @@ import {
 import {
   attemptAISignatureSend,
   approveRequest,
+  fetchSession,
+  signOut,
+  type SessionUser,
   createESignEnvelope,
   createProject,
   deployProject,
@@ -83,6 +87,8 @@ const agentMeta: Record<AgentRole, { label: string; icon: typeof Bot }> = {
 };
 
 export function App() {
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [projects, setProjects] = useState<LaunchProject[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -104,11 +110,39 @@ export function App() {
   const [isRequestingApproval, setIsRequestingApproval] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Resolve the session first. Every data route requires authentication, so loading the
+  // dashboard before we know who is signed in would just produce a wall of 401s.
   useEffect(() => {
+    void (async () => {
+      try {
+        setUser(await fetchSession());
+      } catch {
+        setUser(null);
+      } finally {
+        setIsCheckingSession(false);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+
     void refreshProjects();
     void refreshApprovals();
     void refreshAuditEvents();
-  }, []);
+  }, [user]);
+
+  async function handleSignOut() {
+    await signOut();
+    setUser(null);
+    setProjects([]);
+    setApprovals([]);
+    setAuditEvents([]);
+    setSecureReceipts([]);
+    setSelectedProjectId(null);
+  }
 
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? projects[0],
@@ -431,6 +465,18 @@ export function App() {
     }
   }
 
+  if (isCheckingSession) {
+    return (
+      <div className="auth-shell">
+        <p className="auth-checking">Checking session…</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthGate onAuthenticated={setUser} />;
+  }
+
   return (
     <main className="app-shell">
       <aside className="sidebar" aria-label="LaunchForge navigation">
@@ -462,6 +508,16 @@ export function App() {
             );
           })}
         </nav>
+
+        <div className="sidebar-account">
+          <div>
+            <strong>{user.displayName}</strong>
+            <span>{user.email}</span>
+          </div>
+          <button type="button" onClick={() => void handleSignOut()}>
+            Sign out
+          </button>
+        </div>
       </aside>
 
       <section className="workspace">

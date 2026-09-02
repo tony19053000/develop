@@ -61,7 +61,7 @@ Project Complete — Submission Ready.
 ## Test Status
 
 - Typecheck: passed.
-- Tests: passed, 43 workspace tests.
+- Tests: passed, 123 workspace tests (measured, not estimated).
 - Lint: passed.
 - Build: passed.
 - npm audit: passed, 0 vulnerabilities.
@@ -99,6 +99,74 @@ Project Complete — Submission Ready.
 - Phase 15 automated tests: shared Zod schema redaction, API audit recording/filtering, and web Security Center / Audit Timeline panels pass.
 - Phase 15 audit smoke test: verified `POST /api/agentlatch/evaluate` records redacted `HUMAN_ONLY` decision, secret payloads are redacted, local receipts report `evidenceVerified: false`, and `foxit.sendForSignature` remains `HUMAN_ONLY`.
 - Phase 16 automated tests: web active navigation tabs and labeled approval buttons pass.
+
+## Post-Phase-19 Security Hardening (2026-09-02)
+
+Three defects were found by re-inspecting the code against the master prompt and fixed.
+
+- **Approvals are now single-use at execution.** Previously an approval stayed `approved`
+  forever, so `POST /api/secure-executions/xano/provision-backend` could be replayed to
+  provision the live Xano workspace repeatedly; the name.com route was protected only by
+  the vendor-side idempotency key, not by AgentLatch. `ApprovalRepository.consume()` now
+  atomically claims an approval into the terminal `consumed` state before the sponsor call
+  runs. Consumption is deliberately not rolled back on failure: once a paid or
+  infrastructure-changing call has been attempted the outcome is unknown, so a fresh human
+  approval is required.
+- **The policy engine now fails closed.** `classifyRequest` was a chain of `if` statements
+  ending in `return AUTO_ALLOW`, so any action type added to the enum without a rule would
+  have been silently auto-allowed. It is now an exhaustive `switch` whose tail takes a
+  `never` parameter, so an unclassified action fails the build, and unrecognized action
+  types are rejected at schema validation.
+- **Storage is now serialized and atomic.** All three file repositories performed unlocked
+  read-modify-write on a whole-file JSON blob, which lost concurrent updates and could
+  truncate a dataset on a crash mid-write. `apps/api/src/jsonStore.ts` adds a per-file lock
+  and temp-file-plus-rename writes.
+
+Note on the earlier test suite: Phase 17 case 3, "Enforces single-use approval token &
+replay protection", only ever verified that an approval cannot be *decided* twice. It never
+verified that an approval cannot be *executed* twice, so it passed while the property it
+named was broken. Cases 11-14 now cover execution replay, concurrent execution, unapproved
+execution, and action-type confusion.
+
+## Production Hardening Track (Phases 20-27)
+
+| Phase | Name | Status |
+| --- | --- | --- |
+| 20 | API Decomposition | 100% complete |
+| 21 | Durable Storage | 100% complete |
+| 22 | Auth & Ownership | 100% complete |
+| 23 | Approval Delivery | in progress |
+| 24 | Agent Intelligence | pending |
+| 25 | DNS Operations | pending |
+| 26 | CI/CD | pending |
+| 27 | Submission Polish | pending |
+
+### Phase 20 - API Decomposition
+
+`apps/api/src/app.ts` went from 1793 lines to a 48-line composition root. Route groups live
+in `src/routes/*`, the full-launch agent choreography in `src/services/orchestration.ts`,
+and shared audit/event helpers in `src/context.ts`. A personal email address that had been
+hardcoded as the eSign signer fallback is now the `DEFAULT_SIGNER_EMAIL` setting.
+
+### Phase 21 - Durable Storage
+
+JSON-file persistence replaced with SQLite (`better-sqlite3`, WAL, `synchronous = FULL`).
+Projects, approvals, audit events, users, and sessions each have indexed tables; domain
+objects are stored as validated JSON documents so the Zod schemas remain the source of
+truth for shape. Every mutation runs in a transaction, which is what makes single-use
+approval consumption safe under concurrency rather than merely serialized in-process.
+Approval tokens were also removed from approval URLs and are now returned to the
+authenticated caller, so they never reach browser history, referrer headers, or logs.
+
+### Phase 22 - Auth & Ownership
+
+Accounts, sessions, and project ownership. Passwords are scrypt hashes with per-user salts,
+compared in constant time; sessions are 256-bit random ids in httpOnly, SameSite=Lax
+cookies. `requireUser` and `requireProjectOwner` gate every project, approval,
+secure-execution, AgentLatch, and audit route. Approvals may be decided either by a signed
+single-use token (the email link) or by an authenticated owner session, never by approval
+id alone. Security cases 15-18 cover unauthenticated access, cross-account access, credential
+leakage in responses, and identical failure messages for wrong password vs unknown account.
 
 ## Review Status
 

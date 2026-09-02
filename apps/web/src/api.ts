@@ -96,26 +96,27 @@ interface FullOrchestrationResponse {
 }
 
 export async function listProjects(): Promise<LaunchProject[]> {
-  const response = await fetch(`${API_BASE_URL}/api/projects`);
+  const response = await fetch(`${API_BASE_URL}/api/projects`, { credentials: "include" });
   const body = await readJson<ProjectListResponse>(response);
   return body.projects ?? [];
 }
 
 export async function listApprovals(): Promise<ApprovalRequest[]> {
-  const response = await fetch(`${API_BASE_URL}/api/approvals`);
+  const response = await fetch(`${API_BASE_URL}/api/approvals`, { credentials: "include" });
   const body = await readJson<ApprovalListResponse>(response);
   return body.approvals ?? [];
 }
 
 export async function listAuditEvents(projectId?: string): Promise<AuditEvent[]> {
   const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
-  const response = await fetch(`${API_BASE_URL}/api/audit-events${query}`);
+  const response = await fetch(`${API_BASE_URL}/api/audit-events${query}`, { credentials: "include" });
   const body = await readJson<AuditEventListResponse>(response);
   return body.auditEvents ?? [];
 }
 
 export async function createProject(input: CreateLaunchProjectInput): Promise<LaunchProject> {
   const response = await fetch(`${API_BASE_URL}/api/projects`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -128,6 +129,7 @@ export async function createProject(input: CreateLaunchProjectInput): Promise<La
 
 export async function runFullOrchestration(projectId: string): Promise<FullOrchestrationResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/orchestrate/full`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<FullOrchestrationResponse>(response);
@@ -135,6 +137,7 @@ export async function runFullOrchestration(projectId: string): Promise<FullOrche
 
 export async function runMarketResearch(projectId: string): Promise<MarketResearchResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/research/market`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<MarketResearchResponse>(response);
@@ -142,6 +145,7 @@ export async function runMarketResearch(projectId: string): Promise<MarketResear
 
 export async function runDomainResearch(projectId: string): Promise<DomainResearchResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/research/domains`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<DomainResearchResponse>(response);
@@ -149,6 +153,7 @@ export async function runDomainResearch(projectId: string): Promise<DomainResear
 
 export async function generateWebsite(projectId: string): Promise<WebsiteArtifactResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/website`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<WebsiteArtifactResponse>(response);
@@ -156,6 +161,7 @@ export async function generateWebsite(projectId: string): Promise<WebsiteArtifac
 
 export async function planBackend(projectId: string): Promise<BackendArtifactResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/backend/plan`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<BackendArtifactResponse>(response);
@@ -163,6 +169,7 @@ export async function planBackend(projectId: string): Promise<BackendArtifactRes
 
 export async function deployProject(projectId: string): Promise<DeploymentResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/deployments`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<DeploymentResponse>(response);
@@ -170,6 +177,7 @@ export async function deployProject(projectId: string): Promise<DeploymentRespon
 
 export async function generateDocuments(projectId: string): Promise<DocumentArtifactResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/documents`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<DocumentArtifactResponse>(response);
@@ -177,6 +185,7 @@ export async function generateDocuments(projectId: string): Promise<DocumentArti
 
 export async function prepareESign(projectId: string): Promise<ESignPackageResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/esign/prepare`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<ESignPackageResponse>(response);
@@ -184,6 +193,7 @@ export async function prepareESign(projectId: string): Promise<ESignPackageRespo
 
 export async function createESignEnvelope(projectId: string): Promise<ESignPackageResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/esign/envelope`, {
+    credentials: "include",
     method: "POST"
   });
   return readJson<ESignPackageResponse>(response);
@@ -191,6 +201,7 @@ export async function createESignEnvelope(projectId: string): Promise<ESignPacka
 
 export async function attemptAISignatureSend(projectId: string): Promise<HumanOnlyDecisionResponse> {
   const response = await fetch(`${API_BASE_URL}/api/projects/${projectId}/esign/send-attempt`, {
+    credentials: "include",
     method: "POST"
   });
   const body = await response.json();
@@ -213,6 +224,7 @@ export async function requestDomainRegistrationApproval(project: LaunchProject):
   }
 
   const response = await fetch(`${API_BASE_URL}/api/approvals`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -241,6 +253,7 @@ export async function requestBackendProvisioningApproval(project: LaunchProject)
   }
 
   const response = await fetch(`${API_BASE_URL}/api/approvals`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -259,27 +272,26 @@ export async function requestBackendProvisioningApproval(project: LaunchProject)
 
 export async function approveRequest(approval: ApprovalRequest): Promise<ApprovalResponse> {
   const response = await fetch(`${API_BASE_URL}/api/approvals/${approval.id}/approve`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({
-      token: extractApprovalToken(approval),
-      decidedBy: "founder"
-    })
+    // The dashboard is session-authorized; the signed token is only needed for the
+    // emailed approval link.
+    body: JSON.stringify({})
   });
   return readJson<ApprovalResponse>(response);
 }
 
 export async function rejectRequest(approval: ApprovalRequest): Promise<ApprovalResponse> {
   const response = await fetch(`${API_BASE_URL}/api/approvals/${approval.id}/reject`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      token: extractApprovalToken(approval),
-      decidedBy: "founder",
       reason: "Rejected from dashboard."
     })
   });
@@ -288,6 +300,7 @@ export async function rejectRequest(approval: ApprovalRequest): Promise<Approval
 
 export async function dryRunSecureExecution(approval: ApprovalRequest): Promise<SecureExecutionReceipt> {
   const response = await fetch(`${API_BASE_URL}/api/secure-executions/dry-run`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -300,6 +313,7 @@ export async function dryRunSecureExecution(approval: ApprovalRequest): Promise<
 
 export async function executeDomainRegistration(approval: ApprovalRequest): Promise<SecureExecutionReceipt> {
   const response = await fetch(`${API_BASE_URL}/api/secure-executions/namecom/register-domain`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -312,6 +326,7 @@ export async function executeDomainRegistration(approval: ApprovalRequest): Prom
 
 export async function executeBackendProvisioning(approval: ApprovalRequest): Promise<SecureExecutionReceipt> {
   const response = await fetch(`${API_BASE_URL}/api/secure-executions/xano/provision-backend`, {
+    credentials: "include",
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -333,13 +348,45 @@ async function readJson<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-function extractApprovalToken(approval: ApprovalRequest): string {
-  const url = new URL(approval.approvalUrl);
-  const token = url.searchParams.get("token");
+export interface SessionUser {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+}
 
-  if (!token) {
-    throw new Error("Approval token is missing.");
-  }
+export async function fetchSession(): Promise<SessionUser | null> {
+  const response = await fetch(`${API_BASE_URL}/api/auth/session`, { credentials: "include" });
+  const body = await readJson<{ user: SessionUser | null }>(response);
+  return body.user;
+}
 
-  return token;
+export async function signUp(input: {
+  email: string;
+  password: string;
+  displayName?: string;
+}): Promise<SessionUser> {
+  const response = await fetch(`${API_BASE_URL}/api/auth/sign-up`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  });
+  const body = await readJson<{ user: SessionUser }>(response);
+  return body.user;
+}
+
+export async function signIn(input: { email: string; password: string }): Promise<SessionUser> {
+  const response = await fetch(`${API_BASE_URL}/api/auth/sign-in`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  });
+  const body = await readJson<{ user: SessionUser }>(response);
+  return body.user;
+}
+
+export async function signOut(): Promise<void> {
+  await fetch(`${API_BASE_URL}/api/auth/sign-out`, { method: "POST", credentials: "include" });
 }

@@ -16,15 +16,19 @@ import {
 } from "@launchforge/agents";
 import type { FoxitClient, FoxitESignClient, XanoClient } from "@launchforge/integrations";
 import { createApp } from "./app.js";
-import { FileApprovalRepository } from "./approvals.js";
-import { FileAuditRepository } from "./audit.js";
+import { SqliteApprovalRepository } from "./approvals.js";
+import { SqliteAuditRepository } from "./audit.js";
 import { LocalStaticDeploymentService } from "./deployments.js";
 import type { ApiConfig } from "./config.js";
 import { EventBus } from "./events.js";
-import { FileProjectRepository } from "./storage.js";
+import { SqliteProjectRepository } from "./storage.js";
+import { SqliteUserRepository } from "./users.js";
+import { openDatabase, type LaunchForgeDatabase } from "./db.js";
 
 let dataDir: string;
 let app: ReturnType<typeof createApp>;
+let db: LaunchForgeDatabase;
+let api: ReturnType<typeof request.agent>;
 
 const config: ApiConfig = {
   NODE_ENV: "test",
@@ -38,16 +42,19 @@ const config: ApiConfig = {
   FOXIT_API_BASE_URL: "https://example.foxit.com",
   FOXIT_DOCUMENT_GENERATION_PATH: "/generate",
   FOXIT_ESIGN_CLIENT_ID: "configured",
-  FOXIT_ESIGN_BASE_URL: "https://example.fusion.foxit.com"
+  FOXIT_ESIGN_BASE_URL: "https://example.fusion.foxit.com",
+  DEFAULT_SIGNER_EMAIL: "founder@example.com"
 };
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "launchforge-api-"));
+  db = openDatabase(":memory:");
   app = createApp({
     config: { ...config, DATA_DIR: dataDir },
-    projects: new FileProjectRepository(dataDir),
+    projects: new SqliteProjectRepository(db),
     events: new EventBus(),
-    audits: new FileAuditRepository(dataDir),
+    audits: new SqliteAuditRepository(db),
+    users: new SqliteUserRepository(db),
     orchestrator: createFakeOrchestrator(),
     marketBrand: createFakeMarketBrand(),
     domain: createFakeDomainAgent(),
@@ -58,20 +65,36 @@ beforeEach(async () => {
     createFoxitClient: createFakeFoxitClient,
     createFoxitESignClient: createFakeFoxitESignClient,
     agentLatch: createAgentLatchPolicyEngine(),
-    approvals: new FileApprovalRepository(dataDir),
+    approvals: new SqliteApprovalRepository(db),
     secureExecutor: createFakeSecureExecutor(),
     deployments: new LocalStaticDeploymentService(dataDir)
   });
+
+  api = await signedInAgent();
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  db.close();
   await rm(dataDir, { recursive: true, force: true });
 });
 
+/**
+ * Signs up and returns a supertest agent that carries the session cookie. Every
+ * project-scoped and privileged route requires an authenticated owner.
+ */
+async function signedInAgent(email = "founder@example.com") {
+  const agent = request.agent(app);
+  await agent
+    .post("/api/auth/sign-up")
+    .send({ email, password: "launchforge-test-password", displayName: "Founder" })
+    .expect(201);
+  return agent;
+}
+
 describe("LaunchForge API foundation", () => {
   it("reports health", async () => {
-    const response = await request(app).get("/health").expect(200);
+    const response = await api.get("/health").expect(200);
 
     expect(response.body).toMatchObject({
       ok: true,
@@ -81,7 +104,7 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("creates and lists launch projects", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI interview-preparation platform for university students." })
       .expect(201);
@@ -90,31 +113,31 @@ describe("LaunchForge API foundation", () => {
     expect(createResponse.body.project.tasks).toHaveLength(9);
     expect(createResponse.body.project.tasks[0].status).toBe("complete");
 
-    const listResponse = await request(app).get("/api/projects").expect(200);
+    const listResponse = await api.get("/api/projects").expect(200);
 
     expect(listResponse.body.projects).toHaveLength(1);
     expect(listResponse.body.projects[0].idea).toContain("interview");
   });
 
   it("rejects underspecified launch ideas", async () => {
-    const response = await request(app).post("/api/projects").send({ idea: "AI" }).expect(400);
+    const response = await api.post("/api/projects").send({ idea: "AI" }).expect(400);
 
     expect(response.body.error).toBe("Validation failed.");
   });
 
   it("returns 404 for unknown projects", async () => {
-    const response = await request(app).get("/api/projects/missing").expect(404);
+    const response = await api.get("/api/projects/missing").expect(404);
 
     expect(response.body.error).toBe("Project not found.");
   });
 
   it("refreshes orchestration for an existing project", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/orchestrate`)
       .expect(200);
 
@@ -123,12 +146,12 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("runs market and brand research for an existing project", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/research/market`)
       .expect(200);
 
@@ -143,14 +166,14 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("runs domain research for an existing project", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/research/domains`)
       .expect(200);
 
@@ -162,15 +185,15 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("generates and persists a website product artifact", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/research/domains`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/research/domains`).expect(200);
 
-    const response = await request(app).post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
+    const response = await api.post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
 
     expect(response.body.artifact).toMatchObject({
       productName: "EvidenceForge",
@@ -195,12 +218,12 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("plans a Xano backend for an existing project", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const response = await request(app).post(`/api/projects/${createResponse.body.project.id}/backend/plan`).expect(200);
+    const response = await api.post(`/api/projects/${createResponse.body.project.id}/backend/plan`).expect(200);
 
     expect(response.body.artifact).toMatchObject({
       productName: "EvidenceForge",
@@ -216,14 +239,14 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("deploys and serves a generated website artifact", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
 
-    const response = await request(app).post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(200);
+    const response = await api.post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(200);
 
     expect(response.body.deployment).toMatchObject({
       projectId: createResponse.body.project.id,
@@ -236,21 +259,21 @@ describe("LaunchForge API foundation", () => {
       expect.arrayContaining([expect.objectContaining({ id: "deployment-system", status: "complete" })])
     );
 
-    const served = await request(app).get(new URL(response.body.deployment.url).pathname).expect(200);
+    const served = await api.get(new URL(response.body.deployment.url).pathname).expect(200);
     expect(served.text).toContain("<h1>EvidenceForge</h1>");
   });
 
   it("generates and persists founder documents through SecureExecutor and Foxit", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/research/market`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/website`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(200);
 
-    const response = await request(app).post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
+    const response = await api.post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
 
     expect(response.body.artifact).toMatchObject({
       productName: "EvidenceForge",
@@ -280,14 +303,14 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("prepares Foxit eSign materials but blocks AI sending as human-only", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
 
-    const prepareResponse = await request(app)
+    const prepareResponse = await api
       .post(`/api/projects/${createResponse.body.project.id}/esign/prepare`)
       .expect(200);
 
@@ -302,7 +325,7 @@ describe("LaunchForge API foundation", () => {
     });
     expect(prepareResponse.body.esignPackage.documents).toHaveLength(3);
 
-    const sendAttemptResponse = await request(app)
+    const sendAttemptResponse = await api
       .post(`/api/projects/${createResponse.body.project.id}/esign/send-attempt`)
       .expect(409);
 
@@ -317,15 +340,15 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("records human-updated Foxit eSign completion state", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
 
-    const response = await request(app)
+    const response = await api
       .patch(`/api/projects/${createResponse.body.project.id}/esign/status`)
       .send({ foxitEnvelopeId: "folder-123", status: "executed" })
       .expect(200);
@@ -339,15 +362,15 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("refreshes read-only Foxit eSign status through SecureExecutor", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/esign/status/refresh`)
       .send({ foxitEnvelopeId: "folder-123" })
       .expect(200);
@@ -365,15 +388,15 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("creates a Foxit eSign draft envelope through SecureExecutor without sending", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
-    await request(app).post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/documents`).expect(200);
+    await api.post(`/api/projects/${createResponse.body.project.id}/esign/prepare`).expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/esign/envelope`)
       .expect(200);
 
@@ -395,12 +418,12 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("runs full orchestration until the backend approval boundary", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/orchestrate/full`)
       .expect(202);
 
@@ -428,23 +451,23 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("resumes full orchestration after backend approval and stops at human eSign", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const pausedResponse = await request(app)
+    const pausedResponse = await api
       .post(`/api/projects/${createResponse.body.project.id}/orchestrate/full`)
       .expect(202);
     const approval = pausedResponse.body.approvals[0];
-    const token = new URL(approval.approvalUrl).searchParams.get("token");
+    const token = pausedResponse.body.tokens[approval.id];
 
-    await request(app)
+    await api
       .post(`/api/approvals/${approval.id}/approve`)
       .send({ token, decidedBy: "founder@example.com" })
       .expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post(`/api/projects/${createResponse.body.project.id}/orchestrate/full`)
       .expect(200);
 
@@ -474,23 +497,23 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("rejects deployment without a website artifact", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const response = await request(app).post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(409);
+    const response = await api.post(`/api/projects/${createResponse.body.project.id}/deployments`).expect(409);
 
     expect(response.body.error).toBe("Website artifact is required before deployment.");
   });
 
   it("executes approved Xano backend provisioning through SecureExecutor", async () => {
-    const createResponse = await request(app)
+    const createResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
-    const planResponse = await request(app).post(`/api/projects/${createResponse.body.project.id}/backend/plan`).expect(200);
-    const approvalResponse = await request(app)
+    const planResponse = await api.post(`/api/projects/${createResponse.body.project.id}/backend/plan`).expect(200);
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId: createResponse.body.project.id,
@@ -502,12 +525,12 @@ describe("LaunchForge API foundation", () => {
       })
       .expect(201);
 
-    await request(app)
+    await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/approve`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
       .expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post("/api/secure-executions/xano/provision-backend")
       .send({ approvalId: approvalResponse.body.approval.id })
       .expect(200);
@@ -528,7 +551,7 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("evaluates protected action requests through AgentLatch", async () => {
-    const response = await request(app)
+    const response = await api
       .post("/api/agentlatch/evaluate")
       .send({
         projectId: "project-1",
@@ -548,7 +571,7 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("records redacted audit events for policy decisions", async () => {
-    await request(app)
+    await api
       .post("/api/agentlatch/evaluate")
       .send({
         projectId: "project-1",
@@ -564,7 +587,7 @@ describe("LaunchForge API foundation", () => {
       })
       .expect(200);
 
-    const response = await request(app).get("/api/audit-events?projectId=project-1&type=policy_decision").expect(200);
+    const response = await api.get("/api/audit-events?projectId=project-1&type=policy_decision").expect(200);
 
     expect(response.body.auditEvents).toEqual(
       expect.arrayContaining([
@@ -581,12 +604,12 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("creates and approves a protected action request once", async () => {
-    const createProjectResponse = await request(app)
+    const createProjectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId: createProjectResponse.body.project.id,
@@ -601,7 +624,7 @@ describe("LaunchForge API foundation", () => {
     expect(approvalResponse.body.approval.status).toBe("pending");
     expect(approvalResponse.body.project.status).toBe("waiting_for_approval");
 
-    const approveResponse = await request(app)
+    const approveResponse = await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/approve`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
       .expect(200);
@@ -610,14 +633,14 @@ describe("LaunchForge API foundation", () => {
     expect(approveResponse.body.approval.decision.executable).toBe(true);
     expect(approveResponse.body.project.status).toBe("active");
 
-    await request(app)
+    await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/approve`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
       .expect(409);
   });
 
   it("rejects expired approval authorization before execution can become executable", async () => {
-    const approvals = new FileApprovalRepository(dataDir);
+    const approvals = new SqliteApprovalRepository(db);
     const agentLatch = createAgentLatchPolicyEngine();
     const actionRequest = toolActionRequestSchema.parse({
       projectId: "project-1",
@@ -636,18 +659,23 @@ describe("LaunchForge API foundation", () => {
       ttlMinutes: -1
     });
 
-    await expect(approvals.approve(approval.id, token, config.APPROVAL_TOKEN_SECRET, "founder@example.com")).rejects.toThrow(
-      "expired"
-    );
+    await expect(
+      approvals.approve({
+        id: approval.id,
+        token,
+        tokenSecret: config.APPROVAL_TOKEN_SECRET,
+        decidedBy: "founder@example.com"
+      })
+    ).rejects.toThrow("expired");
   });
 
   it("dry-runs secure execution for an approved action", async () => {
-    const createProjectResponse = await request(app)
+    const createProjectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId: createProjectResponse.body.project.id,
@@ -659,12 +687,12 @@ describe("LaunchForge API foundation", () => {
       })
       .expect(201);
 
-    await request(app)
+    await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/approve`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
       .expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post("/api/secure-executions/dry-run")
       .send({ approvalId: approvalResponse.body.approval.id })
       .expect(200);
@@ -715,11 +743,11 @@ describe("LaunchForge API foundation", () => {
           totalPaid: 12.99
         })
       } as Response);
-    const createProjectResponse = await request(app)
+    const createProjectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId: createProjectResponse.body.project.id,
@@ -731,12 +759,12 @@ describe("LaunchForge API foundation", () => {
       })
       .expect(201);
 
-    await request(app)
+    await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/approve`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com" })
       .expect(200);
 
-    const response = await request(app)
+    const response = await api
       .post("/api/secure-executions/namecom/register-domain")
       .send({ approvalId: approvalResponse.body.approval.id })
       .expect(200);
@@ -763,12 +791,12 @@ describe("LaunchForge API foundation", () => {
   });
 
   it("rejects a protected action request and stops the project", async () => {
-    const createProjectResponse = await request(app)
+    const createProjectResponse = await api
       .post("/api/projects")
       .send({ idea: "Launch an AI contract review assistant for small law firms." })
       .expect(201);
 
-    const approvalResponse = await request(app)
+    const approvalResponse = await api
       .post("/api/approvals")
       .send({
         projectId: createProjectResponse.body.project.id,
@@ -780,7 +808,7 @@ describe("LaunchForge API foundation", () => {
       })
       .expect(201);
 
-    const rejectResponse = await request(app)
+    const rejectResponse = await api
       .post(`/api/approvals/${approvalResponse.body.approval.id}/reject`)
       .send({ token: approvalResponse.body.token, decidedBy: "founder@example.com", reason: "Not ready." })
       .expect(200);

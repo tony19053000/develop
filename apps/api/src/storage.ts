@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
 import {
   calculateProjectProgress,
   createInitialAgentTasks,
+  launchProjectSchema,
+  tasksFromWorkflowPlan,
   backendArtifactSchema,
   documentArtifactSchema,
   foxitESignPackageSchema,
   deploymentRecordSchema,
-  launchProjectListSchema,
-  tasksFromWorkflowPlan,
   type BackendArtifact,
   type CreateLaunchProjectInput,
   type DeploymentRecord,
@@ -21,11 +19,13 @@ import {
   type MarketResearch,
   type WebsiteArtifact
 } from "@launchforge/shared";
+import type { LaunchForgeDatabase } from "./db.js";
 
 export interface ProjectRepository {
-  list(): Promise<LaunchProject[]>;
+  list(ownerId?: string): Promise<LaunchProject[]>;
   findById(id: string): Promise<LaunchProject | undefined>;
-  create(input: CreateLaunchProjectInput): Promise<LaunchProject>;
+  findOwnerId(id: string): Promise<string | undefined>;
+  create(input: CreateLaunchProjectInput, ownerId?: string): Promise<LaunchProject>;
   applyWorkflowPlan(projectId: string, plan: LaunchWorkflowPlan): Promise<LaunchProject>;
   saveMarketResearch(projectId: string, research: MarketResearch): Promise<LaunchProject>;
   saveDomainResearch(projectId: string, research: DomainResearch): Promise<LaunchProject>;
@@ -38,24 +38,73 @@ export interface ProjectRepository {
   markApprovalResolved(projectId: string, approved: boolean): Promise<LaunchProject>;
 }
 
-export class FileProjectRepository implements ProjectRepository {
-  private readonly filePath: string;
-
-  constructor(dataDir: string) {
-    this.filePath = path.join(dataDir, "projects.json");
+export class ProjectNotFoundError extends Error {
+  constructor(projectId: string) {
+    super(`Project not found: ${projectId}`);
   }
+}
 
-  async list(): Promise<LaunchProject[]> {
-    return this.readProjects();
+/**
+ * Projects are stored as one validated JSON document per row, with the columns we query
+ * (owner, status, timestamps) promoted alongside it. Every mutation runs inside a
+ * transaction, so a read-modify-write cannot interleave with another request.
+ */
+export class SqliteProjectRepository implements ProjectRepository {
+  constructor(private readonly db: LaunchForgeDatabase) {}
+
+  async list(ownerId?: string): Promise<LaunchProject[]> {
+    const rows = ownerId
+      ? this.db
+          .prepare("SELECT data FROM projects WHERE owner_id = ? ORDER BY created_at DESC")
+          .all(ownerId)
+      : this.db.prepare("SELECT data FROM projects ORDER BY created_at DESC").all();
+
+    return (rows as { data: string }[]).map((row) => launchProjectSchema.parse(JSON.parse(row.data)));
   }
 
   async findById(id: string): Promise<LaunchProject | undefined> {
-    const projects = await this.readProjects();
-    return projects.find((project) => project.id === id);
+    const row = this.db.prepare("SELECT data FROM projects WHERE id = ?").get(id) as
+      | { data: string }
+      | undefined;
+
+    return row ? launchProjectSchema.parse(JSON.parse(row.data)) : undefined;
   }
 
-  async create(input: CreateLaunchProjectInput): Promise<LaunchProject> {
-    const projects = await this.readProjects();
+  async findOwnerId(id: string): Promise<string | undefined> {
+    const row = this.db.prepare("SELECT owner_id FROM projects WHERE id = ?").get(id) as
+      | { owner_id: string | null }
+      | undefined;
+
+    return row?.owner_id ?? undefined;
+  }
+
+  /**
+   * Applies a pure transform to one project inside a transaction. The row is re-read
+   * under the transaction, so concurrent callers serialize instead of overwriting.
+   */
+  private mutate(projectId: string, transform: (project: LaunchProject) => LaunchProject): LaunchProject {
+    const run = this.db.transaction((id: string) => {
+      const row = this.db.prepare("SELECT data FROM projects WHERE id = ?").get(id) as
+        | { data: string }
+        | undefined;
+
+      if (!row) {
+        throw new ProjectNotFoundError(id);
+      }
+
+      const updated = launchProjectSchema.parse(transform(launchProjectSchema.parse(JSON.parse(row.data))));
+
+      this.db
+        .prepare("UPDATE projects SET status = ?, updated_at = ?, data = ? WHERE id = ?")
+        .run(updated.status, updated.updatedAt, JSON.stringify(updated), id);
+
+      return updated;
+    });
+
+    return run(projectId);
+  }
+
+  async create(input: CreateLaunchProjectInput, ownerId?: string): Promise<LaunchProject> {
     const now = new Date().toISOString();
     const tasks = createInitialAgentTasks(now);
     const project: LaunchProject = {
@@ -69,279 +118,178 @@ export class FileProjectRepository implements ProjectRepository {
       updatedAt: now
     };
 
-    projects.unshift(project);
-    await this.writeProjects(projects);
+    this.db
+      .prepare("INSERT INTO projects (id, owner_id, status, created_at, updated_at, data) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(project.id, ownerId ?? null, project.status, project.createdAt, project.updatedAt, JSON.stringify(project));
+
     return project;
   }
 
   async applyWorkflowPlan(projectId: string, plan: LaunchWorkflowPlan): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
+      const tasks = tasksFromWorkflowPlan(plan, now);
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        updatedAt: now
+      };
 
-    const now = new Date().toISOString();
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const tasks = tasksFromWorkflowPlan(plan, now);
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
+      return updatedProject;
+    });
   }
 
   async saveMarketResearch(projectId: string, research: MarketResearch): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const tasks = project.tasks.map((task) =>
+        task.id === "market-research" || task.id === "brand-positioning"
+          ? { ...task, status: "complete" as const, updatedAt: now }
+          : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        marketResearch: research,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const tasks = project.tasks.map((task) =>
-      task.id === "market-research" || task.id === "brand-positioning"
-        ? { ...task, status: "complete" as const, updatedAt: now }
-        : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      marketResearch: research,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
+      return updatedProject;
+    });
   }
 
   async saveDomainResearch(projectId: string, research: DomainResearch): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const tasks = project.tasks.map((task) =>
+        task.id === "domain-research" ? { ...task, status: "complete" as const, updatedAt: now } : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        domainResearch: research,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const tasks = project.tasks.map((task) =>
-      task.id === "domain-research" ? { ...task, status: "complete" as const, updatedAt: now } : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      domainResearch: research,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
+      return updatedProject;
+    });
   }
 
   async saveWebsiteArtifact(projectId: string, artifact: WebsiteArtifact): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const tasks = project.tasks.map((task) =>
+        task.id === "website-foundation" ? { ...task, status: "complete" as const, updatedAt: now } : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        websiteArtifact: artifact,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const tasks = project.tasks.map((task) =>
-      task.id === "website-foundation" ? { ...task, status: "complete" as const, updatedAt: now } : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      websiteArtifact: artifact,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
+      return updatedProject;
+    });
   }
 
   async saveBackendArtifact(projectId: string, artifact: BackendArtifact): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
-
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const tasks = project.tasks.map((task) =>
-      task.id === "backend-foundation"
-        ? { ...task, status: artifact.mode === "provisioned" ? ("complete" as const) : ("running" as const), updatedAt: now }
-        : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      backendArtifact: backendArtifactSchema.parse({
-        ...artifact,
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const tasks = project.tasks.map((task) =>
+        task.id === "backend-foundation"
+          ? { ...task, status: artifact.mode === "provisioned" ? ("complete" as const) : ("running" as const), updatedAt: now }
+          : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        backendArtifact: backendArtifactSchema.parse({
+          ...artifact,
+          updatedAt: now
+        }),
         updatedAt: now
-      }),
-      updatedAt: now
-    };
+      };
 
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
+      return updatedProject;
+    });
   }
 
   async saveDeploymentRecord(projectId: string, deployment: DeploymentRecord): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const parsedDeployment = deploymentRecordSchema.parse({
+        ...deployment,
+        updatedAt: now
+      });
+      const tasks = project.tasks.map((task) =>
+        task.id === "deployment-system"
+          ? { ...task, status: parsedDeployment.status === "healthy" ? ("complete" as const) : ("failed" as const), updatedAt: now }
+          : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: parsedDeployment.status === "healthy" ? "active" : "failed",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        deploymentRecord: parsedDeployment,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const parsedDeployment = deploymentRecordSchema.parse({
-      ...deployment,
-      updatedAt: now
+      return updatedProject;
     });
-    const tasks = project.tasks.map((task) =>
-      task.id === "deployment-system"
-        ? { ...task, status: parsedDeployment.status === "healthy" ? ("complete" as const) : ("failed" as const), updatedAt: now }
-        : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: parsedDeployment.status === "healthy" ? "active" : "failed",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      deploymentRecord: parsedDeployment,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
   }
 
   async saveDocumentArtifact(projectId: string, artifact: DocumentArtifact): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const parsedArtifact = documentArtifactSchema.parse({
+        ...artifact,
+        updatedAt: now
+      });
+      const tasks = project.tasks.map((task) =>
+        task.id === "document-foundation"
+          ? { ...task, status: parsedArtifact.status === "generated" ? ("complete" as const) : ("running" as const), updatedAt: now }
+          : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status: "active",
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        documentArtifact: parsedArtifact,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const parsedArtifact = documentArtifactSchema.parse({
-      ...artifact,
-      updatedAt: now
+      return updatedProject;
     });
-    const tasks = project.tasks.map((task) =>
-      task.id === "document-foundation"
-        ? { ...task, status: parsedArtifact.status === "generated" ? ("complete" as const) : ("running" as const), updatedAt: now }
-        : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status: "active",
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      documentArtifact: parsedArtifact,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
   }
 
   async saveFoxitESignPackage(projectId: string, esignPackage: FoxitESignPackage): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const parsedPackage = foxitESignPackageSchema.parse({
+        ...esignPackage,
+        updatedAt: now
+      });
+      const updatedProject: LaunchProject = {
+        ...project,
+        foxitESignPackage: parsedPackage,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const parsedPackage = foxitESignPackageSchema.parse({
-      ...esignPackage,
-      updatedAt: now
+      return updatedProject;
     });
-    const updatedProject: LaunchProject = {
-      ...project,
-      foxitESignPackage: parsedPackage,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
   }
 
   async markApprovalPending(projectId: string): Promise<LaunchProject> {
@@ -357,52 +305,21 @@ export class FileProjectRepository implements ProjectRepository {
     status: LaunchProject["status"],
     taskStatus: "running" | "complete" | "failed"
   ): Promise<LaunchProject> {
-    const projects = await this.readProjects();
-    const projectIndex = projects.findIndex((project) => project.id === projectId);
+    return this.mutate(projectId, (project) => {
+      const now = new Date().toISOString();
+      const tasks = project.tasks.map((task) =>
+        task.id === "approval-boundary" ? { ...task, status: taskStatus, updatedAt: now } : task
+      );
+      const updatedProject: LaunchProject = {
+        ...project,
+        status,
+        progress: calculateProjectProgress(tasks),
+        tasks,
+        updatedAt: now
+      };
 
-    if (projectIndex === -1) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const project = projects[projectIndex];
-
-    if (!project) {
-      throw new Error(`Project not found: ${projectId}`);
-    }
-
-    const now = new Date().toISOString();
-    const tasks = project.tasks.map((task) =>
-      task.id === "approval-boundary" ? { ...task, status: taskStatus, updatedAt: now } : task
-    );
-    const updatedProject: LaunchProject = {
-      ...project,
-      status,
-      progress: calculateProjectProgress(tasks),
-      tasks,
-      updatedAt: now
-    };
-
-    projects[projectIndex] = updatedProject;
-    await this.writeProjects(projects);
-    return updatedProject;
-  }
-
-  private async readProjects(): Promise<LaunchProject[]> {
-    try {
-      const content = await readFile(this.filePath, "utf8");
-      return launchProjectListSchema.parse(JSON.parse(content));
-    } catch (error) {
-      if (isMissingFileError(error)) {
-        return [];
-      }
-
-      throw error;
-    }
-  }
-
-  private async writeProjects(projects: LaunchProject[]): Promise<void> {
-    await mkdir(path.dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, `${JSON.stringify(projects, null, 2)}\n`, "utf8");
+      return updatedProject;
+    });
   }
 }
 
@@ -418,8 +335,4 @@ function deriveWorkingName(idea: string): string {
   }
 
   return words.map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`).join(" ");
-}
-
-function isMissingFileError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }

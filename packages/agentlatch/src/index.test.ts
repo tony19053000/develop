@@ -7,6 +7,7 @@ import {
   hashPayload,
   ProtectedToolExecutionError,
   toolActionRequestSchema,
+  toolActionTypeSchema,
   verifyApprovalToken
 } from "./index.js";
 
@@ -141,5 +142,45 @@ describe("AgentLatch Policy Engine", () => {
     const decision = createExecutableApprovalDecision(engine.evaluate(request));
 
     await expect(executeProtectedTool(request, async () => "updated", decision)).resolves.toBe("updated");
+  });
+
+  it("classifies every declared action type explicitly", () => {
+    const engine = createAgentLatchPolicyEngine();
+
+    for (const actionType of toolActionTypeSchema.options) {
+      const decision = engine.evaluate(
+        toolActionRequestSchema.parse({
+          projectId: "project-1",
+          requestedBy: "orchestrator",
+          actionType,
+          resource: "coverage probe",
+          payload: {},
+          reason: "Verify the policy engine has an explicit rule for this action."
+        })
+      );
+
+      expect(decision.category).not.toBe("unclassified-action");
+    }
+  });
+
+  it("refuses to evaluate an unrecognized action type instead of auto-allowing it", () => {
+    const engine = createAgentLatchPolicyEngine();
+    const request = {
+      ...toolActionRequestSchema.parse({
+        projectId: "project-1",
+        requestedBy: "orchestrator",
+        actionType: "system.read",
+        resource: "unknown future action",
+        payload: {},
+        reason: "Simulate an action an agent invented at runtime."
+      }),
+      actionType: "namecom.deleteDomain" as never
+    };
+
+    // An action outside the declared enum never reaches a decision at all. Combined with
+    // the exhaustive switch in classifyRequest — whose tail takes a `never` parameter, so
+    // adding an enum member without a rule fails the build — there is no path by which an
+    // unclassified action becomes executable.
+    expect(() => engine.evaluate(request)).toThrow();
   });
 });

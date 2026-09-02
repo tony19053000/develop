@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createAgentLatchPolicyEngine } from "@launchforge/agentlatch";
 import {
   createBackendAgent,
@@ -18,13 +19,16 @@ import {
 import { createSecureExecutor, EnvironmentSecretProvider, type SecureExecutionEvidence } from "@launchforge/secure-executor";
 import { loadConfig } from "./config.js";
 import { createApp } from "./app.js";
-import { FileApprovalRepository } from "./approvals.js";
-import { FileAuditRepository } from "./audit.js";
+import { SqliteApprovalRepository } from "./approvals.js";
+import { SqliteAuditRepository } from "./audit.js";
+import { openDatabase } from "./db.js";
 import { LocalStaticDeploymentService } from "./deployments.js";
 import { EventBus } from "./events.js";
-import { FileProjectRepository } from "./storage.js";
+import { SqliteProjectRepository } from "./storage.js";
+import { SqliteUserRepository } from "./users.js";
 
 const config = loadConfig();
+const db = openDatabase(path.join(config.DATA_DIR, "launchforge.db"));
 const orchestrator = createOrchestratorRuntime(loadAgentModelConfig());
 const agentLatch = createAgentLatchPolicyEngine();
 const secureExecutionEvidence =
@@ -84,9 +88,10 @@ const backend = createBackendAgent();
 const document = createDocumentAgent();
 const app = createApp({
   config,
-  projects: new FileProjectRepository(config.DATA_DIR),
+  projects: new SqliteProjectRepository(db),
   events: new EventBus(),
-  audits: new FileAuditRepository(config.DATA_DIR),
+  audits: new SqliteAuditRepository(db),
+  users: new SqliteUserRepository(db),
   orchestrator,
   marketBrand,
   domain,
@@ -116,7 +121,7 @@ const app = createApp({
     });
   },
   agentLatch,
-  approvals: new FileApprovalRepository(config.DATA_DIR),
+  approvals: new SqliteApprovalRepository(db),
   secureExecutor,
   deployments: new LocalStaticDeploymentService(config.DATA_DIR)
 });

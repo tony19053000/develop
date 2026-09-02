@@ -398,3 +398,89 @@ Reason: This eliminates user confusion around card vs button clicks and makes na
 Consequences: Phase 16 is complete after full workspace unit test validation, active tab switching verification, labeled approval button testing, and no-vulnerabilities security audit.
 
 Reversibility: Medium.
+
+## 2026-09-02 - Approvals Are Consumed At The Execution Boundary
+
+Decision: An approved approval is atomically claimed into a terminal `consumed` state
+before any privileged sponsor call runs, and consumption is not rolled back if that call
+fails.
+
+Context: `POST /api/secure-executions/xano/provision-backend` checked only
+`approval.status !== "approved"` and never changed the status afterwards, so one human
+approval could be replayed to provision the live Xano workspace any number of times. The
+name.com registration route was protected only because it passed `idempotencyKey` to the
+vendor — AgentLatch itself provided no replay protection at the execution boundary. The
+existing Phase 17 replay test verified only that an approval cannot be decided twice.
+
+Alternatives:
+
+- Rely on per-sponsor idempotency keys. Rejected: it pushes a security guarantee onto each
+  vendor and gives no protection for sponsors without idempotency support.
+- Release the approval back to `approved` when execution fails. Rejected: after a failed
+  paid or infrastructure-changing call the real outcome is unknown, so an automatic retry
+  can double-charge or double-provision.
+
+Chosen Approach: `ApprovalRepository.consume(id, expectedActionType)` runs under the
+per-file lock, verifies the action type matches, requires status `approved`, and writes
+`consumed` before returning. Full orchestration treats a consumed approval as non-reusable
+and requests a fresh human approval rather than failing permanently.
+
+Reason: Single-use is a property AgentLatch must own, not one delegated to sponsors. Fail
+closed on an unknown outcome.
+
+Consequences: A transient sponsor failure costs one human re-approval. Approval state now
+has five values; `consumed` is terminal.
+
+Reversible: Yes, but reverting reintroduces replayable privileged execution.
+
+## 2026-09-02 - AgentLatch Policy Fails Closed
+
+Decision: `classifyRequest` is an exhaustive `switch` over `toolActionTypeSchema` whose
+default branch takes a `never` parameter and returns `DENY`.
+
+Context: The classifier was a chain of `if` statements ending in `return AUTO_ALLOW`. Any
+action type added to the enum without a matching rule would have been silently
+auto-allowed — the opposite of the master prompt's section 9 requirement that unrecognized
+actions be denied.
+
+Alternatives: Keep the `if` chain and rely on review to catch missing rules. Rejected: the
+failure is silent and security-relevant.
+
+Chosen Approach: Exhaustive switch plus a `never`-typed tail, so an unclassified action
+fails the TypeScript build rather than reaching production as an allow.
+
+Reason: The compiler should enforce the policy invariant, not a reviewer's memory.
+
+Consequences: Adding a tool action now requires an explicit classification in the same
+change. Auto-allow categories were split into `read-only-research` and
+`document-preparation` for clearer audit output.
+
+Reversible: Yes, but reverting restores a fail-open default.
+
+## 2026-09-02 - Serialized Atomic JSON Storage
+
+Decision: All file-backed repositories read and write through `apps/api/src/jsonStore.ts`,
+which serializes access per file and writes via temp-file-plus-rename.
+
+Context: `FileProjectRepository`, `FileApprovalRepository`, and `FileAuditRepository` each
+performed unlocked read-modify-write on an entire JSON array. Concurrent requests lost
+updates, the single-use approval check was subject to a time-of-check/time-of-use race, and
+a crash during `writeFile` truncated the whole dataset.
+
+Alternatives:
+
+- Move to SQLite now. Deferred, not rejected: it is the right destination and the
+  repository interfaces are already shaped for it, but it is a larger change than the
+  defect required.
+- Keep the ad-hoc `writeQueue` that only `FileAuditRepository` had. Rejected: it covered
+  one of three stores and did not make writes atomic.
+
+Chosen Approach: A shared per-path promise-chain lock plus atomic rename.
+
+Reason: Fixes lost updates and the approval TOCTOU with a small, contained change.
+
+Consequences: The lock is in-process only, which is sufficient for the single API process
+this project runs but not for multiple instances. That constraint is the trigger for the
+SQLite migration.
+
+Reversible: Yes.

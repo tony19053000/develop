@@ -17,6 +17,20 @@ function mockApiResponses(...responses: unknown[]) {
 
   fetchMock.mockImplementation(async (input) => {
     const url = String(input);
+
+    // The app resolves the session before loading any data, so every test renders as a
+    // signed-in founder unless it overrides this.
+    if (url.includes("/api/auth/session")) {
+      return okJson({
+        user: {
+          id: "user-1",
+          email: "founder@example.com",
+          displayName: "Founder",
+          createdAt: "2026-08-31T00:00:00.000Z"
+        }
+      });
+    }
+
     if (url.includes("/api/audit-events")) {
       return okJson({ auditEvents: [] });
     }
@@ -160,9 +174,7 @@ describe("LaunchForge web foundation", () => {
 
     expect(await screen.findByRole("heading", { name: "InterviewForge" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Interview Prep Example/i })).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/research/market", {
-      method: "POST"
-    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/research/market", expect.objectContaining({ method: "POST" }));
   });
 
   it("runs domain research and renders the recommended domain", async () => {
@@ -249,9 +261,7 @@ describe("LaunchForge web foundation", () => {
 
     expect(await screen.findByRole("heading", { name: "interviewforge.com" })).toBeInTheDocument();
     expect(screen.getAllByText("Available for standard registration.")).toHaveLength(2);
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/research/domains", {
-      method: "POST"
-    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/research/domains", expect.objectContaining({ method: "POST" }));
   });
 
   it("generates and previews a website artifact", async () => {
@@ -330,9 +340,7 @@ describe("LaunchForge web foundation", () => {
     expect(await screen.findByRole("heading", { name: "InterviewForge" })).toBeInTheDocument();
     expect(screen.getByText("Validated")).toBeInTheDocument();
     expect(screen.getByTitle("InterviewForge preview")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/website", {
-      method: "POST"
-    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/website", expect.objectContaining({ method: "POST" }));
   });
 
   it("deploys a generated website and renders health checks", async () => {
@@ -432,9 +440,7 @@ describe("LaunchForge web foundation", () => {
       "http://localhost:4000/deployments/deployment-1/"
     );
     expect(screen.getByText("Preview HTML is present and complete.")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/deployments", {
-      method: "POST"
-    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/deployments", expect.objectContaining({ method: "POST" }));
   });
 
   it("plans and provisions a Xano backend through approval controls", async () => {
@@ -633,9 +639,7 @@ describe("LaunchForge web foundation", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Provision backend InterviewForge API/i }));
     expect(await screen.findByText("provisioned InterviewForge")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/backend/plan", {
-      method: "POST"
-    });
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/api/projects/project-1/backend/plan", expect.objectContaining({ method: "POST" }));
   });
 
   it("requests and approves protected domain registration", async () => {
@@ -815,5 +819,62 @@ describe("LaunchForge web foundation", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Register interviewforge.com/i }));
     expect(await screen.findByText("registered interviewforge.com")).toBeInTheDocument();
+  });
+
+  it("shows the sign-in gate when there is no session", async () => {
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).includes("/api/auth/session")) {
+        return okJson({ user: null });
+      }
+
+      throw new Error("No data request may be made before a session exists.");
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: /Sign in/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Start Launch/i })).not.toBeInTheDocument();
+  });
+
+  it("signs in and then loads the command center", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+
+      if (url.includes("/api/auth/session")) {
+        return okJson({ user: null });
+      }
+
+      if (url.includes("/api/auth/sign-in")) {
+        expect(init?.credentials).toBe("include");
+        return okJson({
+          user: {
+            id: "user-1",
+            email: "founder@example.com",
+            displayName: "Founder",
+            createdAt: "2026-08-31T00:00:00.000Z"
+          }
+        });
+      }
+
+      if (url.includes("/api/audit-events")) {
+        return okJson({ auditEvents: [] });
+      }
+
+      if (url.includes("/api/approvals")) {
+        return okJson({ approvals: [] });
+      }
+
+      return okJson({ projects: [] });
+    });
+
+    render(<App />);
+
+    await user.type(await screen.findByLabelText("Email"), "founder@example.com");
+    await user.type(screen.getByLabelText("Password"), "launchforge-test-password");
+    await user.click(screen.getByRole("button", { name: /Sign in/i }));
+
+    expect(await screen.findByRole("heading", { name: "AI Launch Command Center" })).toBeInTheDocument();
+    expect(screen.getByText("founder@example.com")).toBeInTheDocument();
   });
 });

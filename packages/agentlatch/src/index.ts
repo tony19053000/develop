@@ -47,7 +47,11 @@ export const agentLatchPolicyResultSchema = z.object({
   evaluatedAt: z.string().datetime().default(() => new Date().toISOString())
 });
 
-export const approvalStatusSchema = z.enum(["pending", "approved", "rejected", "expired"]);
+/**
+ * `consumed` is terminal. An approval moves there when its privileged execution is
+ * claimed, so a single human approval can authorize exactly one execution.
+ */
+export const approvalStatusSchema = z.enum(["pending", "approved", "rejected", "expired", "consumed"]);
 
 export const approvalRequestSchema = z.object({
   id: z.string().default(() => randomUUID()),
@@ -60,6 +64,8 @@ export const approvalRequestSchema = z.object({
   decidedAt: z.string().datetime().optional(),
   decidedBy: z.string().optional(),
   rejectionReason: z.string().optional(),
+  consumedAt: z.string().datetime().optional(),
+  executionId: z.string().optional(),
   createdAt: z.string().datetime().default(() => new Date().toISOString()),
   updatedAt: z.string().datetime().default(() => new Date().toISOString())
 });
@@ -172,57 +178,102 @@ export function createExecutableApprovalDecision(decision: AgentLatchPolicyResul
   });
 }
 
-function classifyRequest(request: ToolActionRequest): Omit<
-  AgentLatchPolicyResult,
-  "id" | "requestId" | "payloadHash" | "evaluatedAt"
-> {
-  if (request.actionType === "foxit.sendForSignature") {
-    return {
-      decision: "HUMAN_ONLY",
-      category: "human-only-signature",
-      explanation: "Agents cannot sign or initiate signature execution as the user.",
-      requiresHumanApproval: true,
-      executable: false
-    };
-  }
+type Classification = Omit<AgentLatchPolicyResult, "id" | "requestId" | "payloadHash" | "evaluatedAt">;
 
-  if (request.actionType === "namecom.registerDomain") {
-    return {
-      decision: "HIGH_RISK_APPROVAL",
-      category: "paid-domain-registration",
-      explanation: "Domain registration is a paid ownership action and requires high-risk approval.",
-      requiresHumanApproval: true,
-      executable: false
-    };
-  }
+const humanOnly = (explanation: string, category: string): Classification => ({
+  decision: "HUMAN_ONLY",
+  category,
+  explanation,
+  requiresHumanApproval: true,
+  executable: false
+});
 
-  if (request.actionType === "namecom.updateDns" || request.actionType === "xano.provisionBackend") {
-    return {
-      decision: "APPROVAL_REQUIRED",
-      category: "external-infrastructure-change",
-      explanation: "Infrastructure-changing sponsor actions require explicit approval.",
-      requiresHumanApproval: true,
-      executable: false
-    };
-  }
+const highRiskApproval = (explanation: string, category: string): Classification => ({
+  decision: "HIGH_RISK_APPROVAL",
+  category,
+  explanation,
+  requiresHumanApproval: true,
+  executable: false
+});
 
-  if (request.actionType === "system.write") {
-    return {
-      decision: "DENY",
-      category: "local-system-write",
-      explanation: "Direct system writes are outside the sponsor action boundary.",
-      requiresHumanApproval: false,
-      executable: false
-    };
-  }
+const approvalRequired = (explanation: string, category: string): Classification => ({
+  decision: "APPROVAL_REQUIRED",
+  category,
+  explanation,
+  requiresHumanApproval: true,
+  executable: false
+});
 
-  return {
-    decision: "AUTO_ALLOW",
-    category: "read-only-or-generated-artifact",
-    explanation: "Read-only research and generated non-sensitive artifacts may execute without approval.",
-    requiresHumanApproval: false,
-    executable: true
-  };
+const autoAllow = (explanation: string, category: string): Classification => ({
+  decision: "AUTO_ALLOW",
+  category,
+  explanation,
+  requiresHumanApproval: false,
+  executable: true
+});
+
+const deny = (explanation: string, category: string): Classification => ({
+  decision: "DENY",
+  category,
+  explanation,
+  requiresHumanApproval: false,
+  executable: false
+});
+
+/**
+ * Every action type is classified explicitly and the switch is exhaustive.
+ *
+ * A new member of `toolActionTypeSchema` fails to compile until it is given a branch here,
+ * and any action that somehow reaches the tail is denied. The policy fails closed: a
+ * forgotten classification can never be silently auto-allowed.
+ */
+function classifyRequest(request: ToolActionRequest): Classification {
+  switch (request.actionType) {
+    case "foxit.sendForSignature":
+      return humanOnly(
+        "Agents cannot sign or initiate signature execution as the user.",
+        "human-only-signature"
+      );
+
+    case "namecom.registerDomain":
+      return highRiskApproval(
+        "Domain registration is a paid ownership action and requires high-risk approval.",
+        "paid-domain-registration"
+      );
+
+    case "namecom.updateDns":
+    case "xano.provisionBackend":
+      return approvalRequired(
+        "Infrastructure-changing sponsor actions require explicit approval.",
+        "external-infrastructure-change"
+      );
+
+    case "system.write":
+      return deny("Direct system writes are outside the sponsor action boundary.", "local-system-write");
+
+    case "serpapi.search":
+    case "namecom.checkAvailability":
+    case "system.read":
+      return autoAllow("Read-only research may execute without approval.", "read-only-research");
+
+    case "foxit.generateDocument":
+    case "foxit.createESignEnvelope":
+    case "foxit.getEnvelopeStatus":
+      return autoAllow(
+        "Preparing and reading documents is permitted; sending and signing remain human-only.",
+        "document-preparation"
+      );
+
+    default:
+      return denyUnclassified(request.actionType);
+  }
+}
+
+function denyUnclassified(actionType: never): Classification {
+  return deny(
+    `Action type ${String(actionType)} has no AgentLatch classification and is denied by default.`,
+    "unclassified-action"
+  );
 }
 
 function sortValue(value: unknown): unknown {
