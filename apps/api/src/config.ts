@@ -9,6 +9,14 @@ dotenv.config({ path: envFilePath });
 const blankAsUndefined = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((value) => (value === "" ? undefined : value), schema);
 
+/**
+ * The fallback used when APPROVAL_TOKEN_SECRET is unset. It is committed, therefore public,
+ * therefore only ever acceptable on a developer machine: anyone who can read this repository
+ * could otherwise forge an approval token for a paid action. `loadConfig` refuses to start
+ * a production server with it.
+ */
+export const DEVELOPMENT_APPROVAL_SECRET = "development-approval-secret";
+
 const configSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().positive().default(4000),
@@ -18,7 +26,7 @@ const configSchema = z.object({
   NAMECOM_USERNAME: blankAsUndefined(z.string().optional()),
   NAMECOM_API_TOKEN: blankAsUndefined(z.string().optional()),
   NAMECOM_API_BASE_URL: blankAsUndefined(z.string().url().default("https://api.dev.name.com")),
-  APPROVAL_TOKEN_SECRET: blankAsUndefined(z.string().min(16).default("development-approval-secret")),
+  APPROVAL_TOKEN_SECRET: blankAsUndefined(z.string().min(16).default(DEVELOPMENT_APPROVAL_SECRET)),
   XANO_API_KEY: blankAsUndefined(z.string().optional()),
   XANO_WORKSPACE_ID: blankAsUndefined(z.string().optional()),
   XANO_INSTANCE_BASE_URL: blankAsUndefined(z.string().url().optional()),
@@ -56,8 +64,24 @@ const configSchema = z.object({
 
 export type ApiConfig = z.infer<typeof configSchema>;
 
+export class InsecureConfigurationError extends Error {}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const config = configSchema.parse(env);
+
+  if (config.NODE_ENV === "production" && config.APPROVAL_TOKEN_SECRET === DEVELOPMENT_APPROVAL_SECRET) {
+    throw new InsecureConfigurationError(
+      "APPROVAL_TOKEN_SECRET is unset, so approval tokens would be signed with the public development default. " +
+        "Set it to a long random value before running in production."
+    );
+  }
+
+  if (config.APPROVAL_TOKEN_SECRET === DEVELOPMENT_APPROVAL_SECRET) {
+    console.warn(
+      "[config] APPROVAL_TOKEN_SECRET is unset. Approval tokens are signed with the public " +
+        "development default and can be forged. Set it before exposing this server."
+    );
+  }
 
   return {
     ...config,

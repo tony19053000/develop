@@ -97,10 +97,12 @@ SMTP_PASSWORD=your_smtp_password
 APPROVAL_NOTIFICATION_EMAIL=founder@example.com
 ```
 
-For local approval tokens, set a private secret:
+Set a private approval-signing secret. If it is blank, approval tokens are signed with a
+default that is committed to this repository and can therefore be forged; the server warns
+in development and refuses to start in production:
 
 ```bash
-APPROVAL_TOKEN_SECRET=replace_with_a_long_random_secret
+APPROVAL_TOKEN_SECRET=$(node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))")
 ```
 
 For Phase 10 live Xano backend provisioning, set:
