@@ -230,7 +230,11 @@ export function buildEndpointScript(input: {
   const tableName = normalizeIdentifier(input.tableName);
 
   if (input.verb !== "POST") {
+    // Xano requires an input block on every query, even when the endpoint takes no
+    // parameters. Omitting it is rejected with "Missing block: input".
     return `query ${endpointName} verb=GET {
+  input {
+  }
   stack {
     db.query ${tableName} {
       sort = { created_at: "desc" }

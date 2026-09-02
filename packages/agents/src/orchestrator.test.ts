@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDeterministicWorkflowPlan, narratePlan, createOrchestratorRuntime } from "./orchestrator.js";
 import { DeterministicLlmProvider } from "./llm.js";
+import { LAUNCH_STEP_CATALOGUE } from "@launchforge/shared";
 
 describe("LangGraph orchestrator runtime", () => {
   it("creates a compiled LangGraph runtime", async () => {
@@ -16,7 +17,7 @@ describe("LangGraph orchestrator runtime", () => {
 
     expect(runtime.graph).toBeDefined();
     expect(plan.projectId).toBe("project-1");
-    expect(plan.summary).toContain("LangGraph");
+    expect(plan.summary).toContain("Launch workflow created");
   });
 
   it("creates a structured launch workflow through the graph", async () => {
@@ -42,7 +43,13 @@ describe("LangGraph orchestrator runtime", () => {
     );
 
     expect(plan.summary).toContain("freelancers");
-    expect(plan.steps.find((step) => step.id === "approval-boundary")?.dependsOn).toEqual(["domain-research"]);
+
+    // Steps and dependencies come from the shared catalogue, so the plan the dashboard
+    // shows and the pipeline the executor runs cannot drift apart.
+    expect(plan.steps.map((step) => step.id)).toEqual(LAUNCH_STEP_CATALOGUE.map((step) => step.id));
+    expect(plan.steps.find((step) => step.id === "xano-provisioning")?.dependsOn).toEqual([
+      "backend-foundation"
+    ]);
   });
 });
 

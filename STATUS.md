@@ -61,7 +61,7 @@ Project Complete — Submission Ready.
 ## Test Status
 
 - Typecheck: passed.
-- Tests: passed, 163 workspace tests (measured, not estimated).
+- Tests: passed, 169 workspace tests (measured, not estimated).
 - Lint: passed.
 - Build: passed.
 - npm audit: passed, 0 vulnerabilities.
@@ -266,6 +266,41 @@ that was a real gap rather than a design choice.
 The fallback-must-satisfy-its-own-schema invariant was violated a second time while adding
 the Domain agent's fallback. It is now enforced by a test that runs every agent through the
 deterministic provider, rather than by care.
+
+### Phase 29 - One Pipeline, Interpreted
+
+The Orchestrator produced a plan that nothing executed. `runFullLaunch` was a hardcoded
+if-chain with no reference to the plan at all, and the two had already drifted: the
+dashboard displayed `brand-positioning` and `approval-boundary`, which nothing ran, while
+the executor ran `xano-provisioning` and `esign-preparation`, which the dashboard never
+showed. There were three hardcoded copies of the pipeline in total, in
+`createInitialAgentTasks`, `createDeterministicWorkflowPlan`, and the executor.
+
+- **One catalogue.** `LAUNCH_STEP_CATALOGUE` in `@launchforge/shared` now declares every
+  step once: id, owning agent, dependencies, and whether the step is critical. The initial
+  task list, the Orchestrator's plan, and the executor all derive from it, so they cannot
+  drift again. A test asserts dependencies only point at earlier steps.
+- **The executor interprets rather than hardcodes.** `runFullLaunch` walks the catalogue and
+  dispatches each step to a registered handler.
+- **The catalogue stays authoritative, not the plan.** An earlier draft had the executor walk
+  the project's stored plan, which meant a truncated or malformed plan could silently skip
+  launch stages, including the approval gate. Since a model may not add or remove steps, the
+  catalogue decides what runs and the plan supplies order and narration.
+- **Failure policy.** Transient failures (429, 5xx, timeouts, reset connections) are retried
+  up to three attempts; a failure that will repeat identically, such as a missing credential,
+  is not retried. A critical step halts the launch. A non-critical step records the failure
+  and the run continues degraded, so one flaky sponsor API cannot kill a healthy launch. A
+  test drives a name.com failure and asserts the launch still reaches the approval gate.
+
+Two bugs were found by live verification against the real sponsor APIs:
+
+1. Generated XanoScript for GET endpoints omitted the `input` block, which the live Xano
+   Metadata API rejects with "Missing block: input". This is exactly why XanoScript is
+   code-generated rather than model-written, and the generator itself was wrong.
+2. The eSign step never marked its task complete, so a finished launch reported 89%.
+
+Verified live end to end after both fixes: a hotel-website idea ran to
+`human_action_required` at 100% with all nine steps complete and real Xano provisioning.
 
 ## Review Status
 

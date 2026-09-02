@@ -14,7 +14,12 @@ import {
   type OrchestratorRuntime,
   type WebsiteProductAgent
 } from "@launchforge/agents";
-import type { FoxitClient, FoxitESignClient, XanoClient } from "@launchforge/integrations";
+import {
+  NameComConfigurationError,
+  type FoxitClient,
+  type FoxitESignClient,
+  type XanoClient
+} from "@launchforge/integrations";
 import { createApp } from "./app.js";
 import { SqliteApprovalRepository } from "./approvals.js";
 import { SqliteAuditRepository } from "./audit.js";
@@ -181,7 +186,7 @@ describe("LaunchForge API foundation", () => {
     expect(response.body.project.tasks).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: "market-research", status: "complete" }),
-        expect.objectContaining({ id: "brand-positioning", status: "complete" })
+        expect.objectContaining({ id: "market-research", status: "complete" })
       ])
     );
   });
@@ -469,6 +474,61 @@ describe("LaunchForge API foundation", () => {
     expect(response.body.project.websiteArtifact.productName).toBe("EvidenceForge");
     expect(response.body.project.backendArtifact.mode).toBe("planned");
     expect(JSON.stringify(response.body)).not.toContain("test-secret");
+  });
+
+  it("continues a launch when a non-critical agent fails, and records the failure", async () => {
+    // A flaky sponsor API must not kill an otherwise healthy launch. Domain research is
+    // declared non-critical, so the run degrades past it instead of halting.
+    const failingDomain = {
+      research: vi.fn(async () => {
+        throw new NameComConfigurationError("NAMECOM_API_TOKEN is required to search domains.");
+      })
+    };
+    const degradedApp = createApp({
+      config: { ...config, DATA_DIR: dataDir },
+      projects: new SqliteProjectRepository(db),
+      events: new EventBus(),
+      audits: new SqliteAuditRepository(db),
+      users: new SqliteUserRepository(db),
+      notifications,
+      orchestrator: createFakeOrchestrator(),
+      marketBrand: createFakeMarketBrand(),
+      domain: failingDomain,
+      websiteProduct: createFakeWebsiteProductAgent(),
+      backend: createFakeBackendAgent(),
+      document: createFakeDocumentAgent(),
+      createXanoClient: createFakeXanoClient,
+      createFoxitClient: createFakeFoxitClient,
+      createFoxitESignClient: createFakeFoxitESignClient,
+      agentLatch: createAgentLatchPolicyEngine(),
+      approvals: new SqliteApprovalRepository(db),
+      secureExecutor: createFakeSecureExecutor(),
+      deployments: new LocalStaticDeploymentService(dataDir)
+    });
+
+    const degradedApi = request.agent(degradedApp);
+    await degradedApi
+      .post("/api/auth/sign-up")
+      .send({ email: "degraded@example.com", password: "launchforge-test-password" })
+      .expect(201);
+
+    const created = await degradedApi
+      .post("/api/projects")
+      .send({ idea: "Launch an AI contract review assistant for small law firms." })
+      .expect(201);
+
+    const response = await degradedApi
+      .post(`/api/projects/${created.body.project.id}/orchestrate/full`)
+      .expect(202);
+
+    const domainStep = response.body.steps.find((step: { id: string }) => step.id === "domain-research");
+
+    expect(domainStep.status).toBe("failed");
+    expect(domainStep.message).toContain("NAMECOM_API_TOKEN");
+
+    // The launch carried on and still reached the approval gate.
+    expect(response.body.status).toBe("paused_for_approval");
+    expect(response.body.steps.map((step: { id: string }) => step.id)).toContain("website-foundation");
   });
 
   it("resumes full orchestration after backend approval and stops at human eSign", async () => {

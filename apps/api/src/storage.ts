@@ -146,7 +146,7 @@ export class SqliteProjectRepository implements ProjectRepository {
     return this.mutate(projectId, (project) => {
       const now = new Date().toISOString();
       const tasks = project.tasks.map((task) =>
-        task.id === "market-research" || task.id === "brand-positioning"
+        task.id === "market-research"
           ? { ...task, status: "complete" as const, updatedAt: now }
           : task
       );
@@ -282,8 +282,15 @@ export class SqliteProjectRepository implements ProjectRepository {
         ...esignPackage,
         updatedAt: now
       });
+      // Preparing the package completes the agent's part. The signature itself is
+      // human-only, so the step is complete once it is waiting on a person.
+      const tasks = project.tasks.map((task) =>
+        task.id === "esign-preparation" ? { ...task, status: "complete" as const, updatedAt: now } : task
+      );
       const updatedProject: LaunchProject = {
         ...project,
+        progress: calculateProjectProgress(tasks),
+        tasks,
         foxitESignPackage: parsedPackage,
         updatedAt: now
       };
@@ -308,7 +315,7 @@ export class SqliteProjectRepository implements ProjectRepository {
     return this.mutate(projectId, (project) => {
       const now = new Date().toISOString();
       const tasks = project.tasks.map((task) =>
-        task.id === "approval-boundary" ? { ...task, status: taskStatus, updatedAt: now } : task
+        task.id === "xano-provisioning" ? { ...task, status: taskStatus, updatedAt: now } : task
       );
       const updatedProject: LaunchProject = {
         ...project,

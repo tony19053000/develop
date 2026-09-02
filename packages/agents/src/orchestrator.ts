@@ -1,5 +1,6 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import {
+  LAUNCH_STEP_CATALOGUE,
   launchWorkflowPlanSchema,
   type AgentRole,
   type LaunchWorkflowPlan,
@@ -177,39 +178,23 @@ export function createDeterministicWorkflowPlan(
   modelConfig: AgentModelConfig = { provider: "deterministic", model: "deterministic-local" }
 ): LaunchWorkflowPlan {
   const createdAt = new Date().toISOString();
-  const steps: WorkflowStep[] = [
-    step("orchestrator-plan", "orchestrator", "Create launch plan", [], "complete"),
-    step("market-research", "market_brand", "Research market and competitors", ["orchestrator-plan"], "running"),
-    step("brand-positioning", "market_brand", "Create brand positioning", ["market-research"], "waiting"),
-    step("domain-research", "domain", "Find available domains", ["brand-positioning"], "waiting"),
-    step("approval-boundary", "agentlatch", "Evaluate protected actions", ["domain-research"], "waiting"),
-    step("website-foundation", "website", "Generate product frontend", ["brand-positioning"], "waiting"),
-    step("backend-foundation", "backend", "Provision backend", ["website-foundation"], "waiting"),
-    step("deployment-system", "deployment", "Deploy generated product", ["website-foundation", "backend-foundation"], "waiting"),
-    step("document-foundation", "document", "Prepare founder documents", ["brand-positioning"], "waiting")
-  ];
+
+  // Derived from the shared catalogue rather than a second hardcoded list, so the plan and
+  // the executor cannot drift apart.
+  const steps: WorkflowStep[] = LAUNCH_STEP_CATALOGUE.map((definition, index) => ({
+    id: definition.id,
+    agent: definition.agent,
+    title: definition.title,
+    dependsOn: [...definition.dependsOn],
+    status: index === 0 ? ("complete" as const) : index === 1 ? ("running" as const) : ("waiting" as const)
+  }));
 
   return launchWorkflowPlanSchema.parse({
     projectId,
     objective: idea,
-    summary: `LangGraph workflow created for: ${idea} (reasoning provider: ${modelConfig.provider}/${modelConfig.model})`,
+    summary: `Launch workflow created for: ${idea} (reasoning provider: ${modelConfig.provider}/${modelConfig.model})`,
     steps,
     createdAt
   });
 }
 
-function step(
-  id: string,
-  agent: AgentRole,
-  title: string,
-  dependsOn: string[],
-  status: WorkflowStep["status"]
-): WorkflowStep {
-  return {
-    id,
-    agent,
-    title,
-    dependsOn,
-    status
-  };
-}

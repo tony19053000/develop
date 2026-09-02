@@ -1,4 +1,4 @@
-export { buildWaitlistEndpointScript, createBackendAgent, type BackendAgent } from "./backend.js";
+export { buildEndpointScript, buildWaitlistEndpointScript, createBackendAgent, type BackendAgent } from "./backend.js";
 export { createDocumentAgent, type DocumentAgent, type DocumentAgentInput } from "./document.js";
 export { agentModelConfigSchema, loadAgentModelConfig, type AgentModelConfig } from "./modelConfig.js";
 export {

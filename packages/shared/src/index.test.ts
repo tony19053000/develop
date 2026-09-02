@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  LAUNCH_STEP_CATALOGUE,
   calculateProjectProgress,
   auditEventSchema,
   createInitialAgentTasks,
@@ -42,7 +43,10 @@ describe("shared launch contracts", () => {
   it("creates initial agent tasks for the command center", () => {
     const tasks = createInitialAgentTasks("2026-08-31T00:00:00.000Z");
 
-    expect(tasks).toHaveLength(8);
+    // Derived from the catalogue, not a hardcoded count, so adding a step cannot leave
+    // this assertion silently stale.
+    expect(tasks).toHaveLength(LAUNCH_STEP_CATALOGUE.length);
+    expect(tasks.map((task) => task.id)).toEqual(LAUNCH_STEP_CATALOGUE.map((step) => step.id));
     expect(tasks[0]?.status).toBe("running");
     expect(tasks.map((task) => task.agent)).toContain("agentlatch");
   });
@@ -53,7 +57,7 @@ describe("shared launch contracts", () => {
       status: index < 2 ? "complete" as const : task.status
     }));
 
-    expect(calculateProjectProgress(tasks)).toBe(25);
+    expect(calculateProjectProgress(tasks)).toBe(Math.round((2 / LAUNCH_STEP_CATALOGUE.length) * 100));
   });
 
   it("maps workflow plans into agent tasks", () => {

@@ -62,7 +62,7 @@ describe("SQLite persistence", () => {
 
     const stored = await projects.findById(project.id);
 
-    expect(stored?.tasks.find((task) => task.id === "approval-boundary")?.status).toBe("complete");
+    expect(stored?.tasks.find((task) => task.id === "xano-provisioning")?.status).toBe("complete");
     expect(stored?.status).toBe("active");
   });
 

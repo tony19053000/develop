@@ -407,65 +407,107 @@ export function calculateProjectProgress(tasks: AgentTask[]): number {
   return Math.round((completeTasks / tasks.length) * 100);
 }
 
+/**
+ * The canonical launch pipeline.
+ *
+ * This is the single source of truth for which steps exist, who owns them, and what they
+ * depend on. The Orchestrator builds its plan from this, the initial task list is derived
+ * from it, and the executor dispatches against it. Before this existed there were three
+ * hardcoded copies that had already drifted apart: the dashboard showed steps that never
+ * ran, and the executor ran steps the dashboard never showed.
+ */
+export interface LaunchStepDefinition {
+  id: string;
+  agent: AgentRole;
+  title: string;
+  dependsOn: string[];
+  /**
+   * A critical step stops the launch when it fails, because everything after it depends on
+   * its output. A non-critical step records the failure and the launch continues degraded,
+   * which is what keeps one flaky sponsor API from killing an entire run.
+   */
+  critical: boolean;
+}
+
+export const LAUNCH_STEP_CATALOGUE: readonly LaunchStepDefinition[] = [
+  {
+    id: "orchestrator-plan",
+    agent: "orchestrator",
+    title: "Create launch plan",
+    dependsOn: [],
+    critical: true
+  },
+  {
+    id: "market-research",
+    agent: "market_brand",
+    title: "Research market and create brand",
+    dependsOn: ["orchestrator-plan"],
+    critical: false
+  },
+  {
+    id: "domain-research",
+    agent: "domain",
+    title: "Find available domains",
+    dependsOn: ["market-research"],
+    critical: false
+  },
+  {
+    id: "website-foundation",
+    agent: "website",
+    title: "Generate product frontend",
+    dependsOn: ["market-research"],
+    critical: true
+  },
+  {
+    id: "backend-foundation",
+    agent: "backend",
+    title: "Design product backend",
+    dependsOn: ["website-foundation"],
+    critical: true
+  },
+  {
+    id: "xano-provisioning",
+    agent: "agentlatch",
+    title: "Approve and provision backend",
+    dependsOn: ["backend-foundation"],
+    critical: true
+  },
+  {
+    id: "deployment-system",
+    agent: "deployment",
+    title: "Deploy generated product",
+    dependsOn: ["website-foundation", "xano-provisioning"],
+    critical: false
+  },
+  {
+    id: "document-foundation",
+    agent: "document",
+    title: "Prepare founder documents",
+    dependsOn: ["market-research"],
+    critical: false
+  },
+  {
+    id: "esign-preparation",
+    agent: "document",
+    title: "Prepare signature package for a human",
+    dependsOn: ["document-foundation"],
+    critical: false
+  }
+] as const;
+
+export function findLaunchStep(id: string): LaunchStepDefinition | undefined {
+  return LAUNCH_STEP_CATALOGUE.find((step) => step.id === id);
+}
+
 export function createInitialAgentTasks(now: string): AgentTask[] {
-  return [
-    {
-      id: "orchestrator-plan",
-      agent: "orchestrator",
-      title: "Create launch plan",
-      status: "running",
-      updatedAt: now
-    },
-    {
-      id: "market-research",
-      agent: "market_brand",
-      title: "Research market and competitors",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "domain-research",
-      agent: "domain",
-      title: "Find available domains",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "approval-boundary",
-      agent: "agentlatch",
-      title: "Evaluate protected actions",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "website-foundation",
-      agent: "website",
-      title: "Generate product frontend",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "backend-foundation",
-      agent: "backend",
-      title: "Provision backend",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "deployment-system",
-      agent: "deployment",
-      title: "Deploy generated product",
-      status: "waiting",
-      updatedAt: now
-    },
-    {
-      id: "document-foundation",
-      agent: "document",
-      title: "Prepare founder documents",
-      status: "waiting",
-      updatedAt: now
-    }
-  ];
+  return LAUNCH_STEP_CATALOGUE.map((step, index) => ({
+    id: step.id,
+    agent: step.agent,
+    title: step.title,
+    // The plan itself is produced during project creation, so it is already running.
+    status: index === 0 ? ("running" as const) : ("waiting" as const),
+    updatedAt: now
+  }));
 }
 
 export function tasksFromWorkflowPlan(plan: LaunchWorkflowPlan, now: string): AgentTask[] {
