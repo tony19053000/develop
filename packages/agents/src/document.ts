@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { DeterministicLlmProvider, type LlmProvider } from "./llm.js";
 import {
   documentArtifactSchema,
   type BackendArtifact,
@@ -24,12 +26,55 @@ export interface DocumentAgent {
   prepare(input: DocumentAgentInput): Promise<DocumentArtifact>;
 }
 
-export function createDocumentAgent(): DocumentAgent {
+const executiveSummarySchema = z.object({
+  summary: z
+    .string()
+    .min(40)
+    .max(900)
+    .describe("Two or three plain-language paragraphs an investor can read in under a minute.")
+});
+
+const DOCUMENT_SYSTEM_PROMPT = [
+  "You are the Document agent inside LaunchForge, writing the narrative section of a",
+  "founder document. Everything factual - domain, backend state, deployment URL - is filled",
+  "in elsewhere and must not be invented here.",
+  "Write only what the supplied evidence supports. Never state traction, revenue, funding,",
+  "team size, or customer counts, because none of that has been established.",
+  "Plain professional prose. No buzzwords, no em dashes."
+].join(" ");
+
+export function createDocumentAgent(llm: LlmProvider = new DeterministicLlmProvider()): DocumentAgent {
   return {
     async prepare(input) {
       const now = new Date().toISOString();
       const productName = input.marketResearch?.brand.name ?? input.websiteArtifact?.productName ?? deriveProductName(input.idea);
-      const documents = buildFounderDocuments(input, productName, now);
+
+      // Only the narrative summary is model-written. Every factual field in these documents
+      // stays deterministic, because a founder document is the wrong place for a model to
+      // improvise a fact.
+      const executiveSummary = await llm.generate({
+        task: "document.executive-summary",
+        system: DOCUMENT_SYSTEM_PROMPT,
+        prompt: [
+          `Product: ${productName}`,
+          `What it is: ${input.idea}`,
+          `Positioning: ${input.marketResearch?.brand.positioning ?? "Not yet established."}`,
+          `Target users: ${input.marketResearch?.brand.targetUsers?.join(", ") ?? "Not yet established."}`,
+          `Market evidence: ${input.marketResearch?.evidenceSummary ?? "No market research has been run yet."}`,
+          "",
+          "Write the executive summary for this company's investor one-pager."
+        ].join("\n"),
+        schema: executiveSummarySchema,
+        fallback: () => ({
+          summary: [
+            input.marketResearch?.brand.description ?? input.idea,
+            input.marketResearch?.brand.positioning ?? "Positioning has not been established yet.",
+            "This summary was assembled from project data without a model, so it states only what the project record already contains."
+          ].join(" ")
+        })
+      });
+
+      const documents = buildFounderDocuments(input, productName, now, executiveSummary.value.summary);
       const validationChecks = [
         {
           name: "Founder launch brief",
@@ -71,7 +116,12 @@ export function createDocumentAgent(): DocumentAgent {
   };
 }
 
-function buildFounderDocuments(input: DocumentAgentInput, productName: string, now: string): GeneratedDocument[] {
+function buildFounderDocuments(
+  input: DocumentAgentInput,
+  productName: string,
+  now: string,
+  executiveSummary: string
+): GeneratedDocument[] {
   const tagline = input.marketResearch?.brand.tagline ?? input.websiteArtifact?.tagline ?? "A focused launch built by LaunchForge.";
   const domainName = input.domainResearch?.recommendedDomain?.domainName ?? input.websiteArtifact?.domainName ?? "Domain pending";
   const backendMode = input.backendArtifact?.mode ?? "planned";
@@ -112,6 +162,9 @@ function buildFounderDocuments(input: DocumentAgentInput, productName: string, n
       contentType: "application/pdf",
       markdown: [
         `# ${productName} Investor One-Pager`,
+        "",
+        `## Executive Summary`,
+        executiveSummary,
         "",
         `## One-Line Offer`,
         tagline,

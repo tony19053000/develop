@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { DeterministicLlmProvider, type LlmProvider } from "./llm.js";
 import {
   websiteArtifactSchema,
   type DomainResearch,
@@ -18,7 +20,33 @@ export interface WebsiteProductAgent {
   generate(input: WebsiteProductAgentInput): Promise<WebsiteArtifact>;
 }
 
-export function createWebsiteProductAgent(): WebsiteProductAgent {
+const siteCopySchema = z.object({
+  heroHeadline: z.string().min(8).max(80),
+  heroSubhead: z.string().min(20).max(200),
+  ctaLabel: z.string().min(3).max(28),
+  sections: z
+    .array(
+      z.object({
+        kicker: z.string().min(3).max(24),
+        heading: z.string().min(8).max(80),
+        body: z.string().min(40).max(400)
+      })
+    )
+    .length(3)
+});
+
+export type SiteCopy = z.infer<typeof siteCopySchema>;
+
+const WEBSITE_SYSTEM_PROMPT = [
+  "You are the Website & Product agent inside LaunchForge.",
+  "You write the landing page copy for a startup that is being launched right now.",
+  "Write for the customer, never about the build process: never mention agents, phases,",
+  "orchestration, or the platform that generated the page.",
+  "Plain, concrete language. No buzzwords, no 'seamless', no 'revolutionary', no em dashes.",
+  "Each section must say something specific about this product, not generic startup filler."
+].join(" ");
+
+export function createWebsiteProductAgent(llm: LlmProvider = new DeterministicLlmProvider()): WebsiteProductAgent {
   return {
     async generate(input) {
       const productName = input.marketResearch?.brand.name ?? deriveProductName(input.idea);
@@ -28,6 +56,13 @@ export function createWebsiteProductAgent(): WebsiteProductAgent {
         input.marketResearch?.brand.positioning ??
         "A focused launch-ready product experience with clear positioning and conversion paths.";
       const domainName = input.domainResearch?.recommendedDomain?.domainName;
+      const copy = await llm.generate({
+        task: "website.landing-copy",
+        system: WEBSITE_SYSTEM_PROMPT,
+        prompt: buildCopyPrompt({ productName, tagline, idea: input.idea, positioning, targetUsers }),
+        schema: siteCopySchema,
+        fallback: () => deterministicSiteCopy({ productName, idea: input.idea, positioning, targetUsers })
+      });
       const css = buildCss();
       const js = buildJavascript(productName);
       const html = buildHtml({
@@ -36,6 +71,7 @@ export function createWebsiteProductAgent(): WebsiteProductAgent {
         idea: input.idea,
         positioning,
         targetUsers,
+        copy: copy.value,
         ...(domainName ? { domainName } : {})
       });
       const validation = validateWebsite({ html, css, js, productName, tagline });
@@ -100,19 +136,81 @@ export function validateWebsite(input: {
   };
 }
 
+export function buildCopyPrompt(input: {
+  productName: string;
+  tagline: string;
+  idea: string;
+  positioning: string;
+  targetUsers: string[];
+}): string {
+  return [
+    `Product name: ${input.productName}`,
+    `Tagline: ${input.tagline}`,
+    `What it is: ${input.idea}`,
+    `Positioning: ${input.positioning}`,
+    `Target users: ${input.targetUsers.join(", ")}`,
+    "",
+    "Write the landing page copy: a hero headline, a hero subhead, a call-to-action label,",
+    "and exactly three sections covering the product, who it serves, and how someone starts."
+  ].join("\n");
+}
+
+/**
+ * Copy used when no model is configured or the model output fails validation. It is
+ * deliberately plain rather than impressive: a truthful placeholder beats invented claims.
+ */
+export function deterministicSiteCopy(input: {
+  productName: string;
+  idea: string;
+  positioning: string;
+  targetUsers: string[];
+}): SiteCopy {
+  return {
+    heroHeadline: input.productName,
+    heroSubhead: input.idea,
+    ctaLabel: "Join the waitlist",
+    sections: [
+      {
+        kicker: "Product",
+        heading: "What it does",
+        body: input.idea
+      },
+      {
+        kicker: "Audience",
+        heading: "Who it serves",
+        body: `Built for ${input.targetUsers.join(", ")}.`
+      },
+      {
+        kicker: "Approach",
+        heading: "How it is different",
+        body: input.positioning
+      }
+    ]
+  };
+}
+
 function buildHtml(input: {
   productName: string;
   tagline: string;
   idea: string;
   positioning: string;
   targetUsers: string[];
+  copy: SiteCopy;
   domainName?: string;
 }): string {
   const productName = escapeHtml(input.productName);
   const tagline = escapeHtml(input.tagline);
-  const idea = escapeHtml(input.idea);
   const positioning = escapeHtml(input.positioning);
   const domainName = input.domainName ? escapeHtml(input.domainName) : "domain ready";
+  const sectionMarkup = input.copy.sections
+    .map(
+      (section) => `<article>
+          <p class="kicker">${escapeHtml(section.kicker)}</p>
+          <h2>${escapeHtml(section.heading)}</h2>
+          <p>${escapeHtml(section.body)}</p>
+        </article>`
+    )
+    .join("\n        ");
   const audienceItems = input.targetUsers
     .slice(0, 4)
     .map((user) => `<li>${escapeHtml(user)}</li>`)
@@ -157,20 +255,11 @@ function buildHtml(input: {
         </div>
       </section>
       <section class="content-band">
-        <article>
-          <p class="kicker">Product</p>
-          <h2>Built around the first customer promise</h2>
-          <p>${idea}</p>
-        </article>
+        ${sectionMarkup}
         <article>
           <p class="kicker">Audience</p>
           <h2>Who it serves</h2>
           <ul>${audienceItems}</ul>
-        </article>
-        <article>
-          <p class="kicker">Launch path</p>
-          <h2>Ready for backend and deployment</h2>
-          <p>This static product surface is prepared for Phase 10 backend wiring and Phase 11 deployment.</p>
         </article>
       </section>
     </main>

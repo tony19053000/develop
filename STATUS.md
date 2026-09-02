@@ -61,7 +61,7 @@ Project Complete — Submission Ready.
 ## Test Status
 
 - Typecheck: passed.
-- Tests: passed, 123 workspace tests (measured, not estimated).
+- Tests: passed, 142 workspace tests (measured, not estimated).
 - Lint: passed.
 - Build: passed.
 - npm audit: passed, 0 vulnerabilities.
@@ -135,8 +135,8 @@ execution, and action-type confusion.
 | 20 | API Decomposition | 100% complete |
 | 21 | Durable Storage | 100% complete |
 | 22 | Auth & Ownership | 100% complete |
-| 23 | Approval Delivery | in progress |
-| 24 | Agent Intelligence | pending |
+| 23 | Approval Delivery | 100% complete |
+| 24 | Agent Intelligence | 100% complete |
 | 25 | DNS Operations | pending |
 | 26 | CI/CD | pending |
 | 27 | Submission Polish | pending |
@@ -167,6 +167,34 @@ secure-execution, AgentLatch, and audit route. Approvals may be decided either b
 single-use token (the email link) or by an authenticated owner session, never by approval
 id alone. Security cases 15-18 cover unauthenticated access, cross-account access, credential
 leakage in responses, and identical failure messages for wrong password vs unknown account.
+
+### Phase 23 - Approval Delivery
+
+The approval URL previously pointed at a route the web app had no router to serve, so the
+link was dead. There is now a real `/approvals/:id` page, reachable without signing in,
+that shows what is being decided and records the decision. Approval requests are emailed
+over SMTP when it is configured and logged to the console when it is not, and the transport
+reports which of the two happened rather than silently pretending to send. The single-use
+token travels in the URL fragment: browsers never transmit a fragment to a server, so it
+cannot reach access logs, referrer headers, or proxy records, and the page strips it from
+the address bar after reading it.
+
+### Phase 24 - Agent Intelligence
+
+The agents previously did no reasoning: brand names were produced by concatenating a word
+from the idea with "Forge" or "Pilot" based on a result count. Agents now reason through
+Google Gemini behind an `LlmProvider` interface, using JSON mode with a schema derived from
+the caller's Zod type; responses are re-validated with that same Zod type and discarded if
+they fail, so no unvalidated model output reaches an artifact, a sponsor payload, or an
+AgentLatch action request. Every call carries a required deterministic fallback, so a model
+outage, rate limit, or safety block degrades the output instead of stranding a launch. With
+no `GEMINI_API_KEY` set, the deterministic provider runs and the product still works end to
+end. Agents never construct a client and never see the API key.
+
+The Market & Brand agent now reasons over the real SerpApi evidence, the Website agent
+writes the landing page copy (and no longer leaks internal phase language into a
+customer-facing page), and the Document agent writes the investor executive summary while
+every factual field in founder documents stays deterministic.
 
 ## Review Status
 

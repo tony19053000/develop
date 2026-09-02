@@ -7,7 +7,8 @@ import {
   createMarketBrandAgent,
   createOrchestratorRuntime,
   createWebsiteProductAgent,
-  loadAgentModelConfig
+  loadAgentModelConfig,
+  createLlmProvider
 } from "@launchforge/agents";
 import {
   HttpFoxitClient,
@@ -26,10 +27,17 @@ import { LocalStaticDeploymentService } from "./deployments.js";
 import { EventBus } from "./events.js";
 import { SqliteProjectRepository } from "./storage.js";
 import { SqliteUserRepository } from "./users.js";
+import { EmailNotificationService } from "./notifications.js";
 
 const config = loadConfig();
 const db = openDatabase(path.join(config.DATA_DIR, "launchforge.db"));
-const orchestrator = createOrchestratorRuntime(loadAgentModelConfig());
+const agentModelConfig = loadAgentModelConfig();
+const orchestrator = createOrchestratorRuntime(agentModelConfig);
+// One reasoning provider is shared by every agent. Without a Gemini key it is the
+// deterministic provider, so the app still runs end to end offline.
+const llm = createLlmProvider({ apiKey: agentModelConfig.apiKey, model: agentModelConfig.model });
+
+console.info(`[agents] reasoning provider: ${llm.kind} (${llm.model})`);
 const agentLatch = createAgentLatchPolicyEngine();
 const secureExecutionEvidence =
   config.SECURE_EXECUTOR_MODE === "google_confidential_space" &&
@@ -70,7 +78,8 @@ const secureExecutor = createSecureExecutor(
   new EnvironmentSecretProvider()
 );
 const marketBrand = createMarketBrandAgent(
-  new HttpSerpApiClient(config.SERPAPI_API_KEY ? { apiKey: config.SERPAPI_API_KEY } : {})
+  new HttpSerpApiClient(config.SERPAPI_API_KEY ? { apiKey: config.SERPAPI_API_KEY } : {}),
+  llm
 );
 const domain = createDomainAgent(
   new HttpNameComClient(
@@ -83,15 +92,26 @@ const domain = createDomainAgent(
       : { baseUrl: config.NAMECOM_API_BASE_URL }
   )
 );
-const websiteProduct = createWebsiteProductAgent();
+const websiteProduct = createWebsiteProductAgent(llm);
 const backend = createBackendAgent();
-const document = createDocumentAgent();
+const document = createDocumentAgent(llm);
 const app = createApp({
   config,
   projects: new SqliteProjectRepository(db),
   events: new EventBus(),
   audits: new SqliteAuditRepository(db),
   users: new SqliteUserRepository(db),
+  notifications: new EmailNotificationService(
+    config.SMTP_HOST
+      ? {
+          host: config.SMTP_HOST,
+          port: config.SMTP_PORT,
+          user: config.SMTP_USER,
+          password: config.SMTP_PASSWORD,
+          from: config.SMTP_FROM
+        }
+      : undefined
+  ),
   orchestrator,
   marketBrand,
   domain,

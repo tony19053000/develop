@@ -61,7 +61,7 @@ function createGraphBuilder(modelConfig: AgentModelConfig) {
 export function createDeterministicWorkflowPlan(
   projectId: string,
   idea: string,
-  modelConfig: AgentModelConfig = { provider: "langgraph", model: "deterministic-local" }
+  modelConfig: AgentModelConfig = { provider: "deterministic", model: "deterministic-local" }
 ): LaunchWorkflowPlan {
   const createdAt = new Date().toISOString();
   const steps: WorkflowStep[] = [
@@ -79,7 +79,7 @@ export function createDeterministicWorkflowPlan(
   return launchWorkflowPlanSchema.parse({
     projectId,
     objective: idea,
-    summary: `LangGraph ${modelConfig.model} workflow created for: ${idea}`,
+    summary: `LangGraph workflow created for: ${idea} (reasoning provider: ${modelConfig.provider}/${modelConfig.model})`,
     steps,
     createdAt
   });

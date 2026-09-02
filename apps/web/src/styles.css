@@ -1354,3 +1354,55 @@ textarea:focus {
   border-color: #4d5666;
   color: #e6e9ef;
 }
+
+/* Approval page ------------------------------------------------------------------- */
+
+.approval-page {
+  max-width: 440px;
+  gap: 0;
+}
+
+.approval-page h1 {
+  margin: 4px 0 14px;
+  font-size: 20px;
+}
+
+.approval-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+
+.approval-details dt {
+  color: #8a93a3;
+  white-space: nowrap;
+}
+
+.approval-details dd {
+  margin: 0;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.approval-page .approval-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.approval-page .approval-actions button {
+  flex: 1;
+  justify-content: center;
+  padding: 11px;
+}
+
+.approval-outcome {
+  margin: 18px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #82b58e;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #a9d8b4;
+}

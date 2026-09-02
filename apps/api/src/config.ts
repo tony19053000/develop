@@ -35,6 +35,14 @@ const configSchema = z.object({
   // Fallback signer for eSign envelopes when a project has not named one. Never a
   // hardcoded personal address.
   DEFAULT_SIGNER_EMAIL: blankAsUndefined(z.string().email().optional()),
+  // Approval email delivery. When SMTP_HOST is unset, approval links are logged to the
+  // server console instead of emailed, and the transport reports itself as "log".
+  SMTP_HOST: blankAsUndefined(z.string().min(1).optional()),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_USER: blankAsUndefined(z.string().min(1).optional()),
+  SMTP_PASSWORD: blankAsUndefined(z.string().min(1).optional()),
+  SMTP_FROM: blankAsUndefined(z.string().min(1).default("LaunchForge <no-reply@launchforge.local>")),
+  APPROVAL_NOTIFICATION_EMAIL: blankAsUndefined(z.string().email().optional()),
   SECURE_EXECUTOR_MODE: blankAsUndefined(z.enum(["development", "google_confidential_space"]).default("development")),
   TEE_PROVIDER: blankAsUndefined(z.enum(["google_confidential_space"]).default("google_confidential_space")),
   TEE_ATTESTATION_TOKEN: blankAsUndefined(z.string().optional()),

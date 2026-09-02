@@ -171,6 +171,7 @@ export async function runFullLaunch(ctx: AppContext, projectId: string): Promise
         });
         createdApprovals.push(approval);
         tokens[approval.id] = token;
+        await notifyApprover(ctx, approval, token);
         await ctx.recordApprovalAudit(approval, "created");
         project = await ctx.projects.markApprovalPending(project.id);
         steps.push({
@@ -424,4 +425,51 @@ export async function runFullLaunch(ctx: AppContext, projectId: string): Promise
       receipts,
       tokens
     };
+}
+
+/**
+ * Emails the approval request to the configured approver.
+ *
+ * Delivery is best-effort by design: a mail failure must not abort a launch that is
+ * otherwise correctly paused, because the approval is already recorded and remains
+ * actionable from the dashboard. The failure is written to the audit log so it is visible.
+ */
+async function notifyApprover(ctx: AppContext, approval: ApprovalRequest, token: string): Promise<void> {
+  const recipient = ctx.config.APPROVAL_NOTIFICATION_EMAIL ?? ctx.config.DEFAULT_SIGNER_EMAIL;
+
+  if (!recipient) {
+    return;
+  }
+
+  try {
+    const notification = await ctx.notifications.sendApprovalRequest({ approval, token, recipient });
+
+    await ctx.audits.record({
+      projectId: approval.projectId,
+      type: "approval_created",
+      severity: "info",
+      actor: "notifications",
+      action: "approval.notification_sent",
+      resource: approval.actionRequest.resource,
+      metadata: {
+        approvalId: approval.id,
+        transport: ctx.notifications.transport,
+        recipient: notification.to
+      }
+    });
+  } catch (error) {
+    await ctx.audits.record({
+      projectId: approval.projectId,
+      type: "approval_created",
+      severity: "warning",
+      actor: "notifications",
+      action: "approval.notification_failed",
+      resource: approval.actionRequest.resource,
+      metadata: {
+        approvalId: approval.id,
+        transport: ctx.notifications.transport,
+        error: error instanceof Error ? error.message : "Unknown notification failure."
+      }
+    });
+  }
 }

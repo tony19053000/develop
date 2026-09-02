@@ -42,7 +42,17 @@ export function createApp(dependencies: AppDependencies) {
   // user; project-scoped routes additionally require that the user owns the project.
   app.use("/api/projects", requireUser);
   app.use("/api/projects/:projectId", requireProjectOwner((projectId) => ctx.projects.findOwnerId(projectId)));
-  app.use("/api/approvals", requireUser);
+  // The approval page is reachable from an email link, so the public detail read and the
+  // token-authorized decision routes stay open. Authorization for a decision still comes
+  // from the signed single-use token or an owner session - never from the id alone.
+  app.use("/api/approvals", (request, response, next) => {
+    if (/^\/[^/]+\/(public|approve|reject)$/.test(request.path)) {
+      next();
+      return;
+    }
+
+    requireUser(request, response, next);
+  });
   app.use("/api/secure-executions", requireUser);
   app.use("/api/agentlatch", requireUser);
   app.use("/api/audit-events", requireUser);

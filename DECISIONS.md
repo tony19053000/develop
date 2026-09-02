@@ -484,3 +484,39 @@ this project runs but not for multiple instances. That constraint is the trigger
 SQLite migration.
 
 Reversible: Yes.
+
+## 2026-09-02 - Gemini Behind An LlmProvider Interface
+
+Decision: Agents reason through Google Gemini via an `LlmProvider` interface, with a
+deterministic provider as a required fallback on every call.
+
+Context: Every agent was deterministic TypeScript. Brand generation concatenated a word
+from the idea with "Forge" or "Pilot" depending on how many naming-conflict results came
+back, and `modelConfig` admitted a single value. The product claimed autonomous AI agents
+and had no model in it. The user selected Gemini, which also matches the master prompt's
+original Google direction.
+
+Alternatives:
+
+- Call the model directly from each agent. Rejected: it spreads the API key and the failure
+  handling across the agent layer and couples business logic to one vendor.
+- Make the model mandatory. Rejected: tests would need network and a key, and a rate limit
+  or outage would strand a launch mid-flight.
+
+Chosen Approach: A single `LlmProvider` interface with `generate({schema, fallback})`.
+Gemini is called in JSON mode with a schema derived from the caller's Zod type; the response
+is re-validated with that Zod type and discarded on failure. Every call site supplies a
+deterministic fallback, and the result reports whether it came from the model or the
+fallback.
+
+Reason: Validated-or-discarded means no unvalidated model text can reach an artifact, a
+sponsor payload, or an AgentLatch action request. A required fallback means model
+availability is never a launch dependency. The provider is selected from configuration, so
+swapping models never touches AgentLatch, the sponsor adapters, workflow state, approvals,
+or the audit system.
+
+Consequences: Offline and CI runs use deterministic generation. Output quality depends on
+whether a key is configured, so the result carries its source. Founder documents keep every
+factual field deterministic; only the narrative summary is model-written.
+
+Reversible: Yes. Removing `GEMINI_API_KEY` reverts to fully deterministic behaviour.

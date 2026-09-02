@@ -22,6 +22,7 @@ import type { DeploymentService } from "./deployments.js";
 import type { EventBus } from "./events.js";
 import type { ProjectRepository } from "./storage.js";
 import type { UserRepository } from "./users.js";
+import type { NotificationService } from "./notifications.js";
 
 /**
  * Everything the API is constructed from. Every dependency is injected so tests can
@@ -33,6 +34,7 @@ export interface AppDependencies {
   events: EventBus;
   audits: AuditRepository;
   users: UserRepository;
+  notifications: NotificationService;
   orchestrator: OrchestratorRuntime;
   marketBrand: MarketBrandAgent;
   domain: DomainAgent;

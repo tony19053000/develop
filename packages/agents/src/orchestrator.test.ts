@@ -4,7 +4,7 @@ import { createDeterministicWorkflowPlan, createOrchestratorRuntime } from "./or
 describe("LangGraph orchestrator runtime", () => {
   it("creates a compiled LangGraph runtime", async () => {
     const runtime = createOrchestratorRuntime({
-      provider: "langgraph",
+      provider: "deterministic",
       model: "deterministic-local"
     });
 
@@ -20,7 +20,7 @@ describe("LangGraph orchestrator runtime", () => {
 
   it("creates a structured launch workflow through the graph", async () => {
     const runtime = createOrchestratorRuntime({
-      provider: "langgraph",
+      provider: "deterministic",
       model: "deterministic-local"
     });
 

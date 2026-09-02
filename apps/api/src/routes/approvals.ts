@@ -64,6 +64,39 @@ export function registerApprovalRoutes(app: Express, ctx: AppContext): void {
     }
   });
 
+  app.get("/api/approvals/:approvalId/public", async (request, response, next) => {
+    try {
+      const approval = await ctx.approvals.findById(request.params.approvalId);
+
+      if (!approval) {
+        throw new ApiError(404, "Approval not found.");
+      }
+
+      // Deliberately narrow: enough for the approver to understand what they are deciding,
+      // without exposing the action payload to anyone holding only the approval id.
+      response.json({
+        approval: {
+          id: approval.id,
+          projectId: approval.projectId,
+          status: approval.status,
+          actionType: approval.actionRequest.actionType,
+          resource: approval.actionRequest.resource,
+          requestedBy: approval.actionRequest.requestedBy,
+          reason: approval.actionRequest.reason,
+          decision: approval.decision.decision,
+          category: approval.decision.category,
+          explanation: approval.decision.explanation,
+          tokenExpiresAt: approval.tokenExpiresAt,
+          createdAt: approval.createdAt,
+          decidedAt: approval.decidedAt,
+          decidedBy: approval.decidedBy
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.post("/api/approvals/:approvalId/approve", async (request, response, next) => {
     try {
       const approval = await ctx.approvals.approve({

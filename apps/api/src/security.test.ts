@@ -17,12 +17,14 @@ import type { ApiConfig } from "./config.js";
 import { EventBus } from "./events.js";
 import { SqliteProjectRepository } from "./storage.js";
 import { SqliteUserRepository } from "./users.js";
+import { buildApprovalNotification } from "./notifications.js";
 import { openDatabase, type LaunchForgeDatabase } from "./db.js";
 
 let dataDir: string;
 let app: ReturnType<typeof createApp>;
 let db: LaunchForgeDatabase;
 let api: ReturnType<typeof request.agent>;
+let notifications: ReturnType<typeof createRecordingNotificationService>;
 
 const config: ApiConfig = {
   NODE_ENV: "test",
@@ -43,12 +45,14 @@ const config: ApiConfig = {
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "launchforge-sec-"));
   db = openDatabase(":memory:");
+  notifications = createRecordingNotificationService();
   app = createApp({
     config: { ...config, DATA_DIR: dataDir },
     projects: new SqliteProjectRepository(db),
     events: new EventBus(),
     audits: new SqliteAuditRepository(db),
     users: new SqliteUserRepository(db),
+    notifications,
     orchestrator: {
       planLaunch: vi.fn(async (input: { projectId: string; idea: string }) => ({
         projectId: input.projectId,
@@ -174,6 +178,23 @@ async function signedInAgent(email = "founder@example.com") {
     .send({ email, password: "launchforge-test-password", displayName: "Founder" })
     .expect(201);
   return agent;
+}
+
+/**
+ * Captures approval notifications instead of sending them, so tests can assert on the
+ * emailed link without a mail server.
+ */
+function createRecordingNotificationService() {
+  const sent: { to: string; subject: string; approvalUrl: string }[] = [];
+  return {
+    transport: "log" as const,
+    sent,
+    sendApprovalRequest: vi.fn(async (input: { approval: ApprovalRequest; token: string; recipient: string }) => {
+      const notification = buildApprovalNotification(input);
+      sent.push({ to: notification.to, subject: notification.subject, approvalUrl: notification.approvalUrl });
+      return notification;
+    })
+  };
 }
 
 describe("Phase 17 - Full Security & Failure Testing", () => {

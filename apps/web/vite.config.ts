@@ -9,6 +9,8 @@ export default defineConfig({
       "@launchforge/shared": path.resolve(import.meta.dirname, "../../packages/shared/src/index.ts")
     }
   },
+  // Vite's dev server already falls back to index.html for deep links such as
+  // /approvals/:id in SPA mode, so no extra history configuration is needed.
   server: {
     port: 5173
   },

@@ -1,12 +1,37 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { SerpApiClient } from "@launchforge/integrations";
 import { marketResearchSchema, type MarketResearch, type ResearchResult } from "@launchforge/shared";
+import { DeterministicLlmProvider, type LlmProvider } from "./llm.js";
 
 export interface MarketBrandAgent {
   research(input: { projectId: string; idea: string }): Promise<MarketResearch>;
 }
 
-export function createMarketBrandAgent(serpApi: SerpApiClient): MarketBrandAgent {
+const brandDirectionSchema = z.object({
+  name: z.string().min(2).max(40).describe("A distinctive one-or-two-word product name."),
+  tagline: z.string().min(8).max(90).describe("One sentence, plain language, no buzzwords."),
+  description: z.string().min(30).max(400).describe("What the product does and for whom."),
+  targetUsers: z.array(z.string().min(3).max(60)).min(2).max(4),
+  positioning: z
+    .string()
+    .min(30)
+    .max(400)
+    .describe("How this differs from the named competitors, citing what the research showed.")
+});
+
+const BRAND_SYSTEM_PROMPT = [
+  "You are the Market & Brand agent inside LaunchForge, an autonomous startup-launching platform.",
+  "You are given real web search evidence about a market. Ground every claim in that evidence.",
+  "Choose a product name that does not collide with the naming conflicts you are shown.",
+  "Write plainly. No buzzwords, no 'revolutionary', no 'seamless', no em dashes.",
+  "Positioning must name a real differentiator against the competitors listed, not a generic claim."
+].join(" ");
+
+export function createMarketBrandAgent(
+  serpApi: SerpApiClient,
+  llm: LlmProvider = new DeterministicLlmProvider()
+): MarketBrandAgent {
   return {
     async research(input) {
       const queries = buildResearchQueries(input.idea);
@@ -16,6 +41,17 @@ export function createMarketBrandAgent(serpApi: SerpApiClient): MarketBrandAgent
         serpApi.search({ query: queries[2], limit: 6 })
       ]);
 
+      // The model reasons over the real SerpApi evidence. If it is unavailable or returns
+      // something that fails the schema, the deterministic direction is used instead, and
+      // the launch continues.
+      const brand = await llm.generate({
+        task: "market-brand.brand-direction",
+        system: BRAND_SYSTEM_PROMPT,
+        prompt: buildBrandPrompt(input.idea, competitors, marketSignals, namingConflicts),
+        schema: brandDirectionSchema,
+        fallback: () => createBrandDirection(input.idea, competitors, namingConflicts)
+      });
+
       return marketResearchSchema.parse({
         id: randomUUID(),
         projectId: input.projectId,
@@ -24,12 +60,45 @@ export function createMarketBrandAgent(serpApi: SerpApiClient): MarketBrandAgent
         competitors,
         marketSignals,
         namingConflicts,
-        brand: createBrandDirection(input.idea, competitors, namingConflicts),
+        brand: brand.value,
         evidenceSummary: summarizeEvidence(competitors, marketSignals, namingConflicts),
         generatedAt: new Date().toISOString()
       });
     }
   };
+}
+
+export function buildBrandPrompt(
+  idea: string,
+  competitors: ResearchResult[],
+  marketSignals: ResearchResult[],
+  namingConflicts: ResearchResult[]
+): string {
+  return [
+    `Startup idea: ${idea}`,
+    "",
+    "Competitors and adjacent products found on the web:",
+    formatEvidence(competitors),
+    "",
+    "Market signals:",
+    formatEvidence(marketSignals),
+    "",
+    "Existing products using similar names (avoid colliding with these):",
+    formatEvidence(namingConflicts),
+    "",
+    "Produce the brand direction for this startup."
+  ].join("\n");
+}
+
+function formatEvidence(results: ResearchResult[]): string {
+  if (results.length === 0) {
+    return "  (no results)";
+  }
+
+  return results
+    .slice(0, 6)
+    .map((result, index) => `  ${index + 1}. ${result.title} - ${result.snippet ?? "no summary"} (${result.link})`)
+    .join("\n");
 }
 
 export function buildResearchQueries(idea: string): [string, string, string] {

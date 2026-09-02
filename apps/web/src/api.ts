@@ -348,6 +348,48 @@ async function readJson<T>(response: Response): Promise<T> {
   return body as T;
 }
 
+export interface PublicApproval {
+  id: string;
+  projectId: string;
+  status: string;
+  actionType: string;
+  resource: string;
+  requestedBy: string;
+  reason: string;
+  decision: string;
+  category: string;
+  explanation: string;
+  tokenExpiresAt: string;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+}
+
+export async function fetchPublicApproval(approvalId: string): Promise<PublicApproval> {
+  const response = await fetch(`${API_BASE_URL}/api/approvals/${approvalId}/public`, {
+    credentials: "include"
+  });
+  const body = await readJson<{ approval: PublicApproval }>(response);
+  return body.approval;
+}
+
+/**
+ * Records a decision from the approval page. The token is sent in the body, never the URL.
+ */
+export async function decideApproval(
+  approvalId: string,
+  decision: "approve" | "reject",
+  token?: string
+): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/approvals/${approvalId}/${decision}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(token ? { token } : {})
+  });
+  await readJson(response);
+}
+
 export interface SessionUser {
   id: string;
   email: string;
