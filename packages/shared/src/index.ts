@@ -52,11 +52,53 @@ export const launchWorkflowPlanSchema = z.object({
   createdAt: z.string().datetime()
 });
 
+export const evidenceKindSchema = z.enum(["product", "article", "noise"]);
+
 export const researchResultSchema = z.object({
   title: z.string(),
   link: z.string().url(),
   snippet: z.string().default(""),
-  source: z.string().default("SerpApi")
+  source: z.string().default("SerpApi"),
+  /**
+   * What this result actually is. Search returns tutorials and forum threads alongside
+   * real products; only `product` results belong in a competitor list.
+   */
+  kind: evidenceKindSchema.optional()
+});
+
+/** A claim paired with the search results that support it. */
+export const citedClaimSchema = z.object({
+  value: z.string(),
+  sources: z.array(z.string().url()).default([])
+});
+
+/**
+ * How well-founded a claim is.
+ *
+ * Search snippets rarely contain real prices or feature lists, so a claim derived from
+ * them is an inference, not evidence, and is labelled as such rather than presented as
+ * fact to the agents downstream.
+ */
+export const claimBasisSchema = z.enum(["evidence", "inference", "unknown"]);
+
+export const launchDecisionsSchema = z.object({
+  niche: citedClaimSchema,
+  differentiation: citedClaimSchema,
+  mustHaveFeatures: z.array(citedClaimSchema).default([]),
+  pricingDirection: z.object({
+    value: z.string(),
+    basis: claimBasisSchema,
+    sources: z.array(z.string().url()).default([])
+  }),
+  namesToAvoid: z.array(z.string()).default([]),
+  nameCandidates: z.array(z.string()).default([])
+});
+
+export const ideaAnalysisSchema = z.object({
+  category: z.string(),
+  problem: z.string(),
+  targetUsers: z.array(z.string()).default([]),
+  likelyCompetitors: z.array(z.string()).default([])
 });
 
 export const marketResearchSchema = z.object({
@@ -75,6 +117,12 @@ export const marketResearchSchema = z.object({
     positioning: z.string()
   }),
   evidenceSummary: z.string(),
+  /** What the agent understood before searching, which is what shaped the queries. */
+  ideaAnalysis: ideaAnalysisSchema.optional(),
+  /** Concrete launch decisions, each carrying the sources that support it. */
+  decisions: launchDecisionsSchema.optional(),
+  /** What the research could not establish. Stated rather than invented. */
+  unknowns: z.array(z.string()).default([]),
   generatedAt: z.string().datetime()
 });
 
@@ -391,6 +439,9 @@ export type LaunchProject = z.infer<typeof launchProjectSchema>;
 export type LaunchProjectStatus = z.infer<typeof launchProjectStatusSchema>;
 export type LaunchWorkflowPlan = z.infer<typeof launchWorkflowPlanSchema>;
 export type MarketResearch = z.infer<typeof marketResearchSchema>;
+export type IdeaAnalysis = z.infer<typeof ideaAnalysisSchema>;
+export type LaunchDecisions = z.infer<typeof launchDecisionsSchema>;
+export type EvidenceKind = z.infer<typeof evidenceKindSchema>;
 export type ResearchResult = z.infer<typeof researchResultSchema>;
 export type WebsiteArtifact = z.infer<typeof websiteArtifactSchema>;
 export type WebsiteFile = z.infer<typeof websiteFileSchema>;
